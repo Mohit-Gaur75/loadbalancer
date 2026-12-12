@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { loadConfig } from './config/config-loader.js';
+import { createLogger } from './logging/logger.js';
+
 export interface AppMetadata {
   readonly name: string;
   readonly version: string;
@@ -28,7 +31,16 @@ function isDirectExecution(): boolean {
 
 if (isDirectExecution()) {
   const metadata = getAppMetadata();
-  process.stdout.write(
-    `${metadata.name} v${metadata.version} initialized on Node.js ${metadata.nodeVersion}\n`,
+  const config = loadConfig({ allowMissingFile: true });
+  const logger = createLogger({ level: config.logging.level });
+
+  logger.info(
+    {
+      version: metadata.version,
+      nodeVersion: metadata.nodeVersion,
+      host: config.server.host,
+      port: config.server.port,
+    },
+    'Configuration and logger initialized',
   );
 }

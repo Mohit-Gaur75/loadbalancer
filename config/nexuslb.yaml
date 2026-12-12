@@ -1,0 +1,15 @@
+# NexusLB Base Configuration (Milestone 1)
+# Additional sections (backends, loadBalancer, healthCheck, resilience, etc.)
+# will be enabled incrementally in upcoming milestones.
+
+server:
+  host: 127.0.0.1
+  port: 8080
+  requestTimeoutMs: 30000
+  headersTimeoutMs: 10000
+  keepAliveTimeoutMs: 5000
+  maxBodyBytes: 1048576
+  shutdownTimeoutMs: 10000
+
+logging:
+  level: info

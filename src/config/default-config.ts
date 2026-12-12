@@ -1,0 +1,18 @@
+import type { NexusConfig } from '../types/config.types.js';
+
+export const DEFAULT_CONFIG_PATH = 'config/nexuslb.yaml';
+
+export const DEFAULT_CONFIG: NexusConfig = {
+  server: {
+    host: '127.0.0.1',
+    port: 8080,
+    requestTimeoutMs: 30_000,
+    headersTimeoutMs: 10_000,
+    keepAliveTimeoutMs: 5_000,
+    maxBodyBytes: 1_048_576, // 1 MiB default limit for Milestone 1
+    shutdownTimeoutMs: 10_000,
+  },
+  logging: {
+    level: 'info',
+  },
+};

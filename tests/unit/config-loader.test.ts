@@ -1,0 +1,117 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { loadConfig } from '../../src/config/config-loader.js';
+import { DEFAULT_CONFIG } from '../../src/config/default-config.js';
+import { ConfigError } from '../../src/utils/errors.js';
+
+const tempDirs: string[] = [];
+
+function createTempConfigFile(filename: string, content: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexuslb-config-'));
+  tempDirs.push(dir);
+  const fullPath = path.join(dir, filename);
+  fs.writeFileSync(fullPath, content, 'utf8');
+  return fullPath;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('loadConfig', () => {
+  it('loads valid YAML, fills defaults, and freezes the config object', () => {
+    const filePath = createTempConfigFile(
+      'valid.yaml',
+      `
+server:
+  port: 9000
+logging:
+  level: debug
+`,
+    );
+
+    const config = loadConfig({ filePath, env: {} });
+
+    expect(config.server.port).toBe(9000);
+    expect(config.server.host).toBe(DEFAULT_CONFIG.server.host);
+    expect(config.logging.level).toBe('debug');
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(Object.isFrozen(config.server)).toBe(true);
+  });
+
+  it('applies environment overrides on top of YAML values', () => {
+    const filePath = createTempConfigFile(
+      'override.yaml',
+      `
+server:
+  host: 127.0.0.1
+  port: 8080
+logging:
+  level: info
+`,
+    );
+
+    const config = loadConfig({
+      filePath,
+      env: {
+        NEXUSLB_HOST: '0.0.0.0',
+        NEXUSLB_PORT: '8888',
+        NEXUSLB_LOG_LEVEL: 'warn',
+      },
+    });
+
+    expect(config.server.host).toBe('0.0.0.0');
+    expect(config.server.port).toBe(8888);
+    expect(config.logging.level).toBe('warn');
+  });
+
+  it('falls back to defaults for empty YAML files and missing optional default file', () => {
+    const emptyFile = createTempConfigFile('empty.yaml', '');
+    expect(loadConfig({ filePath: emptyFile, env: {} })).toEqual(DEFAULT_CONFIG);
+
+    const missingCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nexuslb-empty-cwd-'));
+    tempDirs.push(missingCwd);
+    expect(loadConfig({ cwd: missingCwd, env: {}, allowMissingFile: true })).toEqual(
+      DEFAULT_CONFIG,
+    );
+  });
+
+  it('throws ConfigError when an explicit config file is missing or malformed', () => {
+    expect(() =>
+      loadConfig({ filePath: path.join(os.tmpdir(), 'does-not-exist-nexuslb.yaml'), env: {} }),
+    ).toThrow(ConfigError);
+
+    const invalidSyntax = createTempConfigFile('bad.yaml', 'server:\n  port: [unclosed');
+    expect(() => loadConfig({ filePath: invalidSyntax, env: {} })).toThrow(ConfigError);
+
+    const listRoot = createTempConfigFile('array.yaml', '- item1\n- item2');
+    expect(() => loadConfig({ filePath: listRoot, env: {} })).toThrow(ConfigError);
+  });
+
+  it('rejects invalid schema values, unknown fields, and keepAlive/headersTimeout misconfigurations', () => {
+    const badPort = createTempConfigFile('bad-port.yaml', 'server:\n  port: 70000\n');
+    expect(() => loadConfig({ filePath: badPort, env: {} })).toThrow(ConfigError);
+
+    const unknownField = createTempConfigFile('unknown.yaml', 'server:\n  extraFlag: true\n');
+    expect(() => loadConfig({ filePath: unknownField, env: {} })).toThrow(ConfigError);
+
+    const badTimeouts = createTempConfigFile(
+      'bad-timeouts.yaml',
+      'server:\n  headersTimeoutMs: 4000\n  keepAliveTimeoutMs: 5000\n',
+    );
+    expect(() => loadConfig({ filePath: badTimeouts, env: {} })).toThrow(ConfigError);
+
+    const validFile = createTempConfigFile('ok.yaml', 'server:\n  port: 8080\n');
+    expect(() => loadConfig({ filePath: validFile, env: { NEXUSLB_PORT: 'not-a-port' } })).toThrow(
+      ConfigError,
+    );
+  });
+});
