@@ -65,6 +65,12 @@ describe('ProxyServer graceful shutdown', () => {
   it('completes in-flight requests cleanly while draining', async () => {
     const { server, port } = await startServer({ shutdownTimeoutMs: 5000 });
 
+    const requestArrived = new Promise<void>((resolve) => {
+      server.getRawServer().once('request', () => {
+        resolve();
+      });
+    });
+
     let req!: http.ClientRequest;
     const responsePromise = new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
       req = http.request(
@@ -91,10 +97,9 @@ describe('ProxyServer graceful shutdown', () => {
       req.write('part-1-');
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Ensure the server has received the request before starting graceful drain.
+    await Promise.race([requestArrived, responsePromise]);
     const stopPromise = server.gracefulStop(5000);
-
-    await new Promise((resolve) => setTimeout(resolve, 40));
     req.end('part-2');
 
     const [result, stopResult] = await Promise.all([responsePromise, stopPromise]);
@@ -155,6 +160,12 @@ describe('ProxyServer graceful shutdown', () => {
   it('force-closes hung connections once shutdown timeout expires', async () => {
     const { server, port } = await startServer({ shutdownTimeoutMs: 120 });
 
+    const requestArrived = new Promise<void>((resolve) => {
+      server.getRawServer().once('request', () => {
+        resolve();
+      });
+    });
+
     let socketClosedByServer = false;
     const req = http.request({
       host: '127.0.0.1',
@@ -170,7 +181,7 @@ describe('ProxyServer graceful shutdown', () => {
     });
 
     req.write('never-ending-chunk');
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await requestArrived;
 
     const result = await server.gracefulStop(120);
     expect(result.timedOut).toBe(true);
