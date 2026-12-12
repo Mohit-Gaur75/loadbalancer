@@ -1,3 +1,5 @@
+import type { BackendConfig } from './backend.types.js';
+
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -19,4 +21,5 @@ export interface LoggingConfig {
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
+  readonly backends: readonly BackendConfig[];
 }

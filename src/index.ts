@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
 import { createLogger } from './logging/logger.js';
 import { ProxyServer } from './server/proxy-server.js';
@@ -35,6 +36,18 @@ async function bootstrap(): Promise<void> {
   const metadata = getAppMetadata();
   const config = loadConfig({ allowMissingFile: true });
   const logger = createLogger({ level: config.logging.level });
+  const registry = new BackendRegistry(config.backends);
+
+  registry.on('backend:healthChanged', ({ backend, previous, current }) => {
+    logger.warn({ backendId: backend.id, previous, current }, 'Backend health status transitioned');
+  });
+
+  registry.on('backend:stateChanged', ({ backend, previous, current }) => {
+    logger.info(
+      { backendId: backend.id, previous, current },
+      'Backend administrative state transitioned',
+    );
+  });
 
   logger.info(
     {
@@ -42,6 +55,7 @@ async function bootstrap(): Promise<void> {
       nodeVersion: metadata.nodeVersion,
       host: config.server.host,
       port: config.server.port,
+      backends: registry.getSummary(),
     },
     'Starting NexusLB HTTP server',
   );

@@ -15,4 +15,5 @@ export const DEFAULT_CONFIG: NexusConfig = {
   logging: {
     level: 'info',
   },
+  backends: [],
 };

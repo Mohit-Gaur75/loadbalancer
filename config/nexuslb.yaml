@@ -1,5 +1,5 @@
-# NexusLB Base Configuration (Milestone 1)
-# Additional sections (backends, loadBalancer, healthCheck, resilience, etc.)
+# NexusLB Configuration (Milestone 2)
+# Additional sections (loadBalancer, healthCheck, resilience, etc.)
 # will be enabled incrementally in upcoming milestones.
 
 server:
@@ -13,3 +13,14 @@ server:
 
 logging:
   level: info
+
+backends:
+  - id: backend-1
+    url: http://127.0.0.1:3001
+    weight: 3
+  - id: backend-2
+    url: http://127.0.0.1:3002
+    weight: 2
+  - id: backend-3
+    url: http://127.0.0.1:3003
+    weight: 1

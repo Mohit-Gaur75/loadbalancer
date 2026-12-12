@@ -114,4 +114,47 @@ logging:
       ConfigError,
     );
   });
+
+  it('validates configured backends, applies default weights, and rejects duplicates or invalid URLs', () => {
+    const validBackends = createTempConfigFile(
+      'backends.yaml',
+      `
+backends:
+  - id: backend-1
+    url: http://localhost:3001
+    weight: 3
+  - id: backend-2
+    url: http://localhost:3002
+`,
+    );
+
+    const config = loadConfig({ filePath: validBackends, env: {} });
+    expect(config.backends).toEqual([
+      { id: 'backend-1', url: 'http://localhost:3001', weight: 3 },
+      { id: 'backend-2', url: 'http://localhost:3002', weight: 1 },
+    ]);
+    expect(Object.isFrozen(config.backends)).toBe(true);
+
+    const duplicateIds = createTempConfigFile(
+      'dup-backends.yaml',
+      `
+backends:
+  - id: b1
+    url: http://localhost:3001
+  - id: b1
+    url: http://localhost:3002
+`,
+    );
+    expect(() => loadConfig({ filePath: duplicateIds, env: {} })).toThrow(ConfigError);
+
+    const badUrl = createTempConfigFile(
+      'bad-backend-url.yaml',
+      `
+backends:
+  - id: b1
+    url: ftp://localhost:3001
+`,
+    );
+    expect(() => loadConfig({ filePath: badUrl, env: {} })).toThrow(ConfigError);
+  });
 });

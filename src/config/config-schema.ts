@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { parseBackendEndpoint } from '../backend/backend.js';
 import { LOG_LEVELS, type NexusConfig } from '../types/config.types.js';
 import { DEFAULT_CONFIG } from './default-config.js';
 
@@ -55,9 +56,53 @@ const loggingConfigSchema = z
   })
   .strict();
 
+export const backendConfigSchema = z
+  .object({
+    id: z.string().trim().min(1, 'backend id cannot be empty'),
+    url: z
+      .string()
+      .trim()
+      .min(1, 'backend url cannot be empty')
+      .superRefine((rawUrl, ctx) => {
+        try {
+          parseBackendEndpoint(rawUrl);
+        } catch (error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: error instanceof Error ? error.message : 'Invalid backend URL',
+          });
+        }
+      }),
+    weight: z.number().int('backend weight must be an integer').min(1).default(1),
+  })
+  .strict();
+
+const backendsConfigSchema = z
+  .array(backendConfigSchema)
+  .default([])
+  .superRefine((backends, ctx) => {
+    const seenIds = new Set<string>();
+    for (let index = 0; index < backends.length; index += 1) {
+      const item = backends[index];
+      if (item === undefined) {
+        continue;
+      }
+      if (seenIds.has(item.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'id'],
+          message: `Duplicate backend id "${item.id}"`,
+        });
+      } else {
+        seenIds.add(item.id);
+      }
+    }
+  });
+
 export const nexusConfigSchema = z
   .object({
     server: serverConfigSchema.default(DEFAULT_CONFIG.server),
     logging: loggingConfigSchema.default(DEFAULT_CONFIG.logging),
+    backends: backendsConfigSchema,
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

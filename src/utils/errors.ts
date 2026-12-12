@@ -46,3 +46,21 @@ export class PayloadTooLargeError extends NexusError {
     );
   }
 }
+
+/**
+ * Raised when attempting to register a resource that already exists.
+ */
+export class ConflictError extends NexusError {
+  public constructor(message: string) {
+    super(message, 'CONFLICT', 409);
+  }
+}
+
+/**
+ * Raised when a requested backend or resource identifier cannot be found.
+ */
+export class NotFoundError extends NexusError {
+  public constructor(message: string) {
+    super(message, 'NOT_FOUND', 404);
+  }
+}
