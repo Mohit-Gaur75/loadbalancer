@@ -12,15 +12,22 @@ export interface ProxyServerOptions {
   readonly requestListener?: RequestListener;
 }
 
+export interface GracefulStopResult {
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+}
+
 /**
  * Wraps Node's http.Server with configurable timeouts, malformed HTTP clientError handling,
- * and lifecycle start/stop methods.
+ * and graceful connection draining during shutdown.
  */
 export class ProxyServer {
   private readonly config: ServerConfig;
   private readonly logger: AppLogger;
   private readonly server: Server;
   private listening = false;
+  private draining = false;
+  private stopPromise: Promise<GracefulStopResult> | null = null;
 
   public constructor(options: ProxyServerOptions) {
     this.config = options.config;
@@ -31,6 +38,7 @@ export class ProxyServer {
       createBasicRequestHandler({
         logger: this.logger,
         maxBodyBytes: this.config.maxBodyBytes,
+        isDraining: () => this.draining,
       });
 
     this.server = http.createServer(listener);
@@ -39,6 +47,16 @@ export class ProxyServer {
     this.server.keepAliveTimeout = this.config.keepAliveTimeoutMs;
 
     this.server.on('clientError', this.handleClientError);
+    this.server.on('request', (_req, res) => {
+      res.once('close', () => {
+        if (this.draining) {
+          // Close newly-idle keep-alive sockets immediately after an in-flight response completes.
+          setImmediate(() => {
+            this.server.closeIdleConnections();
+          });
+        }
+      });
+    });
   }
 
   private readonly handleClientError = (err: NodeJS.ErrnoException, socket: Duplex): void => {
@@ -73,6 +91,9 @@ export class ProxyServer {
       }
     }
 
+    this.draining = false;
+    this.stopPromise = null;
+
     return new Promise<AddressInfo>((resolve, reject) => {
       const onError = (error: Error): void => {
         this.server.off('listening', onListening);
@@ -105,24 +126,67 @@ export class ProxyServer {
   }
 
   /**
-   * Stops accepting new connections and closes the underlying HTTP server.
+   * Gracefully stops accepting new connections, closes idle keep-alive sockets immediately,
+   * waits up to timeoutMs for in-flight requests to drain, and force-closes remaining sockets if needed.
    */
-  public stop(): Promise<void> {
-    if (!this.listening) {
-      return Promise.resolve();
+  public gracefulStop(timeoutMs = this.config.shutdownTimeoutMs): Promise<GracefulStopResult> {
+    if (this.stopPromise !== null) {
+      return this.stopPromise;
     }
 
-    return new Promise<void>((resolve, reject) => {
+    if (!this.listening) {
+      return Promise.resolve({ timedOut: false, durationMs: 0 });
+    }
+
+    this.draining = true;
+    const startNs = process.hrtime.bigint();
+
+    this.stopPromise = new Promise<GracefulStopResult>((resolve, reject) => {
+      let timedOut = false;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        this.logger.warn(
+          { timeoutMs },
+          'Shutdown drain timeout reached; forcing open connections closed',
+        );
+        this.server.closeAllConnections();
+      }, timeoutMs);
+      timer.unref();
+
       this.server.close((error) => {
+        clearTimeout(timer);
+        if (settled) {
+          return;
+        }
+        settled = true;
         this.listening = false;
+        const durationMs = Number(
+          (Number(process.hrtime.bigint() - startNs) / 1_000_000).toFixed(3),
+        );
+
         if (error !== undefined) {
           reject(error);
           return;
         }
-        this.logger.info('NexusLB HTTP server stopped');
-        resolve();
+
+        this.logger.info({ timedOut, durationMs }, 'NexusLB HTTP server stopped');
+        resolve({ timedOut, durationMs });
       });
+
+      // Immediately close keep-alive sockets with no active HTTP request so close() finishes promptly.
+      this.server.closeIdleConnections();
     });
+
+    return this.stopPromise;
+  }
+
+  /**
+   * Stops accepting new connections and closes the underlying HTTP server.
+   */
+  public async stop(): Promise<void> {
+    await this.gracefulStop();
   }
 
   public getAddress(): AddressInfo | null {
@@ -135,6 +199,10 @@ export class ProxyServer {
 
   public isListening(): boolean {
     return this.listening;
+  }
+
+  public isDraining(): boolean {
+    return this.draining;
   }
 
   public getRawServer(): Server {

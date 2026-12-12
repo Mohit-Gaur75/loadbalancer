@@ -30,13 +30,13 @@
 
 ## 2. Complete 14-Milestone Roadmap
 
-### Milestone 1 — Basic HTTP Server & Project Bootstrap
+### Milestone 1 — Basic HTTP Server & Project Bootstrap (`Completed`)
 - **Build:** Project scaffolding (`package.json`, `tsconfig.json`, ESLint/Prettier, `.gitignore`, `.env.example`), `src/logging/logger.ts` (`pino`), `src/config/` base server config (`zod` + `yaml`), `src/server/proxy-server.ts`, `src/server/request-handler.ts`, `src/server/shutdown-handler.ts`, and `src/index.ts`.
 - **Concepts Learned:** TCP socket accept vs HTTP parsing (`llhttp`), Node.js event loop phases, non-blocking asynchronous I/O via `libuv`, why single-threaded JS execution handles high I/O concurrency, structured logging, and graceful server draining.
 - **Acceptance Criteria:**
-  - `npm run build` compiles with zero TypeScript errors.
-  - Server listens on configured port, parses method/URL/headers/body safely, handles malformed requests (`400`), shuts down cleanly on `SIGINT`/`SIGTERM`.
-  - Unit & integration tests pass in Vitest.
+  - [x] `npm run build` compiles with zero TypeScript errors.
+  - [x] Server listens on configured port, parses method/URL/headers/body safely, handles malformed requests (`400`), shuts down cleanly on `SIGINT`/`SIGTERM`.
+  - [x] Unit & integration tests pass in Vitest.
 
 ### Milestone 2 — Backend Server Registry & Sample Upstreams
 - **Build:** `src/types/backend.types.ts`, `src/backend/backend.ts`, `src/backend/backend-status.ts`, `src/backend/backend-registry.ts`, `src/config/config-schema.ts` & `config-loader.ts`, plus `backend-servers/server-1..3.ts` and `scripts/start-backends.ts`.

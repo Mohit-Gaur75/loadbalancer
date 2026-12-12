@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config/config-loader.js';
 import { createLogger } from './logging/logger.js';
 import { ProxyServer } from './server/proxy-server.js';
+import { ShutdownHandler } from './server/shutdown-handler.js';
 
 export interface AppMetadata {
   readonly name: string;
@@ -50,7 +51,31 @@ async function bootstrap(): Promise<void> {
     logger,
   });
 
-  await server.start();
+  const shutdownHandler = new ShutdownHandler({
+    logger,
+    timeoutMs: config.server.shutdownTimeoutMs,
+    onComplete: ({ hadErrors }) => {
+      if (hadErrors) {
+        process.exitCode = 1;
+      }
+    },
+  });
+
+  shutdownHandler.register({
+    name: 'proxy-http-server',
+    run: async (timeoutMs) => {
+      await server.gracefulStop(timeoutMs);
+    },
+  });
+
+  shutdownHandler.installSignalHandlers();
+
+  try {
+    await server.start();
+  } catch (error) {
+    shutdownHandler.uninstallSignalHandlers();
+    throw error;
+  }
 }
 
 if (isDirectExecution()) {

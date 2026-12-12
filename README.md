@@ -1,6 +1,6 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** Pre-Implementation (Design & Documentation Phase)  
+> **Project Status:** Active Incremental Development — **Milestone 1 Complete** (Basic HTTP Server, Config/Logging, Request Parsing, Graceful Shutdown)  
 > **Target Runtime:** Node.js LTS (verified locally on v24.13.0) + TypeScript (strict mode)
 
 **NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, and Node.js Streams). It is designed as a serious systems-engineering portfolio project to explore and implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection management, observability, and fault tolerance without relying on pre-built proxy libraries.
@@ -24,7 +24,7 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 
 | Capability | Description | Target Milestone |
 | :--- | :--- | :--- |
-| **HTTP Server & Lifecycle** | Custom `node:http` listener, structured Pino logging, safe malformed-request handling, graceful shutdown | Milestone 1 |
+| **HTTP Server & Lifecycle** | Custom `node:http` listener, structured Pino logging, safe malformed-request handling, graceful shutdown | Milestone 1 (Done) |
 | **Backend Registry** | Dynamic backend inventory tracking ID, URL, weight, health, active requests, failures, latency stats | Milestone 2 |
 | **Streaming Reverse Proxy** | Zero-unnecessary-buffering request/response streaming, hop-by-hop header cleanup, `X-Forwarded-*`, request IDs, path rewriting | Milestone 3 |
 | **Load Balancing** | Round Robin, Weighted Round Robin, Least Connections (explicitly modeled on active HTTP requests), Consistent Hashing (virtual nodes) | Milestone 4 |
@@ -102,22 +102,19 @@ Start here to understand the complete design before Milestone 1 implementation b
 
 ---
 
-## Quick Start (Once Implementation Begins)
-
-> **Note:** Source files and `package.json` will be created incrementally starting in Milestone 1 after documentation review.
-
-Planned local workflow:
+## Quick Start
 
 ```bash
-# 1. Install dependencies (Milestone 1)
+# 1. Install dependencies
 npm install
 
-# 2. Run in development mode
+# 2. Run in development mode (loads config/nexuslb.yaml)
 npm run dev
 
-# 3. Run unit, integration, and resilience tests
+# 3. Build TypeScript & run unit + integration tests
+npm run build
 npm test
 
-# 4. Run full Docker demo stack (Milestone 13)
+# 4. Run full Docker demo stack (Planned: Milestone 13)
 docker compose up --build
 ```

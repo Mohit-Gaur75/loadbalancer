@@ -26,6 +26,7 @@ export interface RequestHandlerOptions {
   readonly logger: AppLogger;
   readonly maxBodyBytes: number;
   readonly startedAtMs?: number;
+  readonly isDraining?: () => boolean;
 }
 
 export interface ParsedTarget {
@@ -265,6 +266,23 @@ export function createBasicRequestHandler(options: RequestHandlerOptions): Reque
     });
 
     try {
+      if (options.isDraining?.() === true) {
+        reqLogger.warn('Rejecting request because server is draining');
+        sendJson(
+          res,
+          503,
+          {
+            error: {
+              code: 'SERVER_SHUTTING_DOWN',
+              message: 'Server is shutting down',
+              requestId,
+            },
+          },
+          true,
+        );
+        return;
+      }
+
       if (req.method === undefined || req.method.length === 0) {
         throw new BadRequestError('Missing HTTP method');
       }
@@ -280,12 +298,17 @@ export function createBasicRequestHandler(options: RequestHandlerOptions): Reque
       const target = parseRequestTarget(req.url);
 
       if (req.method === 'GET' && target.pathname === '/health') {
-        sendJson(res, 200, {
-          status: 'ok',
-          service: 'nexuslb',
-          uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2)),
-          requestId,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            service: 'nexuslb',
+            uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2)),
+            requestId,
+          },
+          options.isDraining?.() === true,
+        );
         return;
       }
 
@@ -301,7 +324,7 @@ export function createBasicRequestHandler(options: RequestHandlerOptions): Reque
         body: bodyBuffer.toString('utf8'),
       };
 
-      sendJson(res, 200, details);
+      sendJson(res, 200, details, options.isDraining?.() === true);
     } catch (error) {
       if (error instanceof ClientAbortedError) {
         reqLogger.debug('Client aborted request before completion');
