@@ -1,0 +1,350 @@
+import type {
+  IncomingHttpHeaders,
+  IncomingMessage,
+  RequestListener,
+  ServerResponse,
+} from 'node:http';
+
+import type { AppLogger } from '../logging/logger.js';
+import type { ParsedRequestDetails, QueryParams } from '../types/request.types.js';
+import { BadRequestError, NexusError, PayloadTooLargeError } from '../utils/errors.js';
+import { resolveRequestId } from '../utils/request-id.js';
+
+const SENSITIVE_ECHO_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+]);
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const CONTENT_LENGTH_PATTERN = /^\d+$/;
+
+export interface RequestHandlerOptions {
+  readonly logger: AppLogger;
+  readonly maxBodyBytes: number;
+  readonly startedAtMs?: number;
+}
+
+export interface ParsedTarget {
+  readonly pathname: string;
+  readonly query: QueryParams;
+}
+
+class ClientAbortedError extends Error {
+  public constructor() {
+    super('Client disconnected before completing request');
+    this.name = 'ClientAbortedError';
+  }
+}
+
+/**
+ * Validates and parses an origin-form HTTP request target while blocking open-proxy absolute URIs.
+ */
+export function parseRequestTarget(rawUrl: string | undefined): ParsedTarget {
+  if (rawUrl === undefined || rawUrl.length === 0 || CONTROL_CHAR_PATTERN.test(rawUrl)) {
+    throw new BadRequestError('Missing or malformed request URL');
+  }
+
+  if (rawUrl === '*') {
+    return { pathname: '*', query: {} };
+  }
+
+  if (!rawUrl.startsWith('/')) {
+    throw new BadRequestError('Absolute-form proxy URIs are not permitted');
+  }
+
+  let parsed: URL;
+  try {
+    // Prefix with a fixed synthetic origin so leading "//" stays a pathname and never switches host.
+    parsed = new URL(`http://nexuslb.local${rawUrl}`);
+  } catch (error) {
+    throw new BadRequestError('Unable to parse request URL', error);
+  }
+
+  const query: Record<string, string | string[]> = {};
+  for (const [key, value] of parsed.searchParams.entries()) {
+    const existing = query[key];
+    if (existing === undefined) {
+      query[key] = value;
+    } else if (Array.isArray(existing)) {
+      existing.push(value);
+    } else {
+      query[key] = [existing, value];
+    }
+  }
+
+  return {
+    pathname: parsed.pathname,
+    query,
+  };
+}
+
+/**
+ * Validates a Content-Length header if present, rejecting duplicates or non-integer values.
+ */
+export function parseContentLengthHeader(header: string | string[] | undefined): number | null {
+  if (header === undefined) {
+    return null;
+  }
+  if (Array.isArray(header)) {
+    throw new BadRequestError('Duplicate Content-Length headers are not permitted');
+  }
+  const trimmed = header.trim();
+  if (!CONTENT_LENGTH_PATTERN.test(trimmed)) {
+    throw new BadRequestError('Invalid Content-Length header');
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new BadRequestError('Invalid Content-Length value');
+  }
+  return value;
+}
+
+/**
+ * Redacts sensitive header values before echoing parsed request details.
+ */
+export function sanitizeHeadersForEcho(
+  headers: IncomingHttpHeaders,
+): Record<string, string | readonly string[] | undefined> {
+  const sanitized: Record<string, string | readonly string[] | undefined> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (SENSITIVE_ECHO_HEADERS.has(key.toLowerCase())) {
+      sanitized[key] = '[REDACTED]';
+    } else {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
+/**
+ * Reads an incoming request body stream up to maxBodyBytes without crashing on premature close.
+ */
+export function readBoundedBody(req: IncomingMessage, maxBodyBytes: number): Promise<Buffer> {
+  const declaredLength = parseContentLengthHeader(req.headers['content-length']);
+  if (declaredLength !== null && declaredLength > maxBodyBytes) {
+    return Promise.reject(new PayloadTooLargeError(maxBodyBytes));
+  }
+
+  if (req.complete && !req.readable) {
+    return Promise.resolve(Buffer.alloc(0));
+  }
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = (): void => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('close', onClose);
+    };
+
+    const fail = (error: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      chunks.length = 0;
+      cleanup();
+      reject(error);
+    };
+
+    const onData = (chunk: Buffer): void => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBodyBytes) {
+        // Keep the socket alive briefly so the HTTP 413 response can flush cleanly.
+        req.pause();
+        fail(new PayloadTooLargeError(maxBodyBytes));
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    const onEnd = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, totalBytes));
+    };
+
+    const onError = (error: Error): void => {
+      fail(new BadRequestError('Malformed request body stream', error));
+    };
+
+    const onClose = (): void => {
+      if (!settled && !req.complete) {
+        fail(new ClientAbortedError());
+      }
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('close', onClose);
+  });
+}
+
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  closeConnection = false,
+): void {
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  };
+  if (closeConnection) {
+    headers['Connection'] = 'close';
+  }
+
+  res.writeHead(statusCode, headers);
+  res.end(JSON.stringify(body), () => {
+    if (closeConnection && res.socket !== null && !res.socket.destroyed) {
+      res.socket.end();
+    }
+  });
+}
+
+/**
+ * Creates the Milestone 1 HTTP request listener that parses requests, validates bounds,
+ * logs structured telemetry, and responds safely to malformed inputs.
+ */
+export function createBasicRequestHandler(options: RequestHandlerOptions): RequestListener {
+  const { logger, maxBodyBytes } = options;
+  const startedAtMs = options.startedAtMs ?? Date.now();
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const startNs = process.hrtime.bigint();
+    const requestId = resolveRequestId(req.headers['x-request-id']);
+    const reqLogger = logger.child({
+      requestId,
+      method: req.method ?? 'UNKNOWN',
+      url: req.url ?? '',
+      remoteAddress: req.socket.remoteAddress ?? 'unknown',
+    });
+
+    res.setHeader('X-Request-Id', requestId);
+
+    let logged = false;
+    const logCompletion = (outcome: string): void => {
+      if (logged) {
+        return;
+      }
+      logged = true;
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+      reqLogger.info(
+        {
+          statusCode: res.statusCode,
+          durationMs: Number(durationMs.toFixed(3)),
+          outcome,
+        },
+        'HTTP request completed',
+      );
+    };
+
+    res.once('finish', () => {
+      logCompletion('completed');
+    });
+    res.once('close', () => {
+      if (!res.writableFinished) {
+        logCompletion('aborted');
+      }
+    });
+
+    try {
+      if (req.method === undefined || req.method.length === 0) {
+        throw new BadRequestError('Missing HTTP method');
+      }
+
+      if (
+        req.httpVersionMajor === 1 &&
+        req.httpVersionMinor >= 1 &&
+        (typeof req.headers.host !== 'string' || req.headers.host.trim().length === 0)
+      ) {
+        throw new BadRequestError('Missing or invalid Host header');
+      }
+
+      const target = parseRequestTarget(req.url);
+
+      if (req.method === 'GET' && target.pathname === '/health') {
+        sendJson(res, 200, {
+          status: 'ok',
+          service: 'nexuslb',
+          uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2)),
+          requestId,
+        });
+        return;
+      }
+
+      const bodyBuffer = await readBoundedBody(req, maxBodyBytes);
+      const details: ParsedRequestDetails = {
+        requestId,
+        method: req.method,
+        url: req.url ?? target.pathname,
+        pathname: target.pathname,
+        query: target.query,
+        headers: sanitizeHeadersForEcho(req.headers),
+        bodyBytes: bodyBuffer.length,
+        body: bodyBuffer.toString('utf8'),
+      };
+
+      sendJson(res, 200, details);
+    } catch (error) {
+      if (error instanceof ClientAbortedError) {
+        reqLogger.debug('Client aborted request before completion');
+        return;
+      }
+
+      if (error instanceof NexusError) {
+        reqLogger.warn(
+          { errorCode: error.code, statusCode: error.statusCode, errMessage: error.message },
+          'Rejected invalid or oversized request',
+        );
+        sendJson(
+          res,
+          error.statusCode,
+          {
+            error: {
+              code: error.code,
+              message: error.message,
+              requestId,
+            },
+          },
+          error instanceof PayloadTooLargeError,
+        );
+        return;
+      }
+
+      reqLogger.error({ err: error }, 'Unhandled request error');
+      sendJson(
+        res,
+        500,
+        {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'Internal server error',
+            requestId,
+          },
+        },
+        true,
+      );
+    }
+  };
+
+  return (req, res) => {
+    void handleRequest(req, res);
+  };
+}

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 import { loadConfig } from './config/config-loader.js';
 import { createLogger } from './logging/logger.js';
+import { ProxyServer } from './server/proxy-server.js';
 
 export interface AppMetadata {
   readonly name: string;
@@ -29,7 +30,7 @@ function isDirectExecution(): boolean {
   return import.meta.url === pathToFileURL(path.resolve(entryPath)).href;
 }
 
-if (isDirectExecution()) {
+async function bootstrap(): Promise<void> {
   const metadata = getAppMetadata();
   const config = loadConfig({ allowMissingFile: true });
   const logger = createLogger({ level: config.logging.level });
@@ -41,6 +42,22 @@ if (isDirectExecution()) {
       host: config.server.host,
       port: config.server.port,
     },
-    'Configuration and logger initialized',
+    'Starting NexusLB HTTP server',
   );
+
+  const server = new ProxyServer({
+    config: config.server,
+    logger,
+  });
+
+  await server.start();
+}
+
+if (isDirectExecution()) {
+  bootstrap().catch((error: unknown) => {
+    process.stderr.write(
+      `Failed to start NexusLB: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 1;
+  });
 }

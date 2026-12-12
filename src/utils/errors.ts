@@ -24,3 +24,25 @@ export class ConfigError extends NexusError {
     this.issues = issues;
   }
 }
+
+/**
+ * Raised when an incoming HTTP request violates protocol or proxy request rules.
+ */
+export class BadRequestError extends NexusError {
+  public constructor(message = 'Malformed or invalid HTTP request', cause?: unknown) {
+    super(message, 'INVALID_REQUEST', 400, cause);
+  }
+}
+
+/**
+ * Raised when an incoming request payload exceeds the configured byte limit.
+ */
+export class PayloadTooLargeError extends NexusError {
+  public constructor(maxBodyBytes: number) {
+    super(
+      `Request body exceeds maximum allowed size of ${String(maxBodyBytes)} bytes`,
+      'PAYLOAD_TOO_LARGE',
+      413,
+    );
+  }
+}
