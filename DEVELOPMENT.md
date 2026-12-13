@@ -38,13 +38,13 @@
   - [x] Server listens on configured port, parses method/URL/headers/body safely, handles malformed requests (`400`), shuts down cleanly on `SIGINT`/`SIGTERM`.
   - [x] Unit & integration tests pass in Vitest.
 
-### Milestone 2 — Backend Server Registry & Sample Upstreams
+### Milestone 2 — Backend Server Registry & Sample Upstreams (`Completed`)
 - **Build:** `src/types/backend.types.ts`, `src/backend/backend.ts`, `src/backend/backend-status.ts`, `src/backend/backend-registry.ts`, `src/config/config-schema.ts` & `config-loader.ts`, plus `backend-servers/server-1..3.ts` and `scripts/start-backends.ts`.
 - **Concepts Learned:** State modeling for upstream pools, latency tracking (moving average / rolling stats), immutability vs controlled mutable counters, EventEmitter-based state notifications.
 - **Acceptance Criteria:**
-  - `config/nexuslb.yaml` parses and validates strictly via Zod (invalid URLs/weights fail fast on startup).
-  - Registry stores backend ID, host, port, URL, weight, health status, active request count, total requests, failures, response time stats, and last check timestamp.
-  - Sample backends start locally and respond with distinct server IDs.
+  - [x] `config/nexuslb.yaml` parses and validates strictly via Zod (invalid URLs/weights fail fast on startup).
+  - [x] Registry stores backend ID, host, port, URL, weight, health status, active request count, total requests, failures, response time stats, and last check timestamp.
+  - [x] Sample backends start locally and respond with distinct server IDs.
 
 ### Milestone 3 — Core Streaming Reverse Proxy Engine
 - **Build:** `src/proxy/proxy-engine.ts`, `src/proxy/request-forwarder.ts`, `src/proxy/response-handler.ts`, `src/proxy/header-manager.ts`, `src/proxy/error-handler.ts`, `src/utils/request-id.ts`, `src/utils/errors.ts`.
