@@ -46,13 +46,13 @@
   - [x] Registry stores backend ID, host, port, URL, weight, health status, active request count, total requests, failures, response time stats, and last check timestamp.
   - [x] Sample backends start locally and respond with distinct server IDs.
 
-### Milestone 3 — Core Streaming Reverse Proxy Engine
+### Milestone 3 — Core Streaming Reverse Proxy Engine (`Completed`)
 - **Build:** `src/proxy/proxy-engine.ts`, `src/proxy/request-forwarder.ts`, `src/proxy/response-handler.ts`, `src/proxy/header-manager.ts`, `src/proxy/error-handler.ts`, `src/utils/request-id.ts`, `src/utils/errors.ts`.
 - **Concepts Learned:** Reverse proxy vs forward proxy, RFC 9110 hop-by-hop headers and `Connection` token parsing, `X-Forwarded-For/Proto/Host`, streaming vs buffering, Node.js stream **backpressure** (`highWaterMark`), client abort cleanup (`req.on('close')`), and latency/memory tradeoffs.
 - **Acceptance Criteria:**
-  - Streams request and response bodies end-to-end without full-payload buffering (verified with multi-MB streaming test).
-  - Preserves status codes, paths, query strings, methods; supports prefix path rewriting; strips hop-by-hop headers.
-  - Handles backend offline (`502`) and client mid-stream disconnect without unhandled exceptions or socket leaks.
+  - [x] Streams request and response bodies end-to-end without full-payload buffering (verified with multi-MB streaming test).
+  - [x] Preserves status codes, paths, query strings, methods; supports prefix path rewriting; strips hop-by-hop headers.
+  - [x] Handles backend offline (`502`) and client mid-stream disconnect without unhandled exceptions or socket leaks.
 
 ### Milestone 4 — Load Balancing Algorithms
 - **Build:** `src/load-balancer/backend-selector.ts`, `round-robin.ts`, `weighted-round-robin.ts`, `least-connections.ts`, `consistent-hashing.ts`, `load-balancer.ts`.

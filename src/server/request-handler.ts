@@ -5,9 +5,16 @@ import type {
   ServerResponse,
 } from 'node:http';
 
+import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
+import type { ProxyEngine } from '../proxy/proxy-engine.js';
 import type { ParsedRequestDetails, QueryParams } from '../types/request.types.js';
-import { BadRequestError, NexusError, PayloadTooLargeError } from '../utils/errors.js';
+import {
+  BadRequestError,
+  NexusError,
+  PayloadTooLargeError,
+  ServiceUnavailableError,
+} from '../utils/errors.js';
 import { resolveRequestId } from '../utils/request-id.js';
 
 const SENSITIVE_ECHO_HEADERS = new Set([
@@ -352,6 +359,148 @@ export function createBasicRequestHandler(options: RequestHandlerOptions): Reque
       }
 
       reqLogger.error({ err: error }, 'Unhandled request error');
+      sendJson(
+        res,
+        500,
+        {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'Internal server error',
+            requestId,
+          },
+        },
+        true,
+      );
+    }
+  };
+
+  return (req, res) => {
+    void handleRequest(req, res);
+  };
+}
+
+export interface ProxyRequestHandlerOptions {
+  readonly logger: AppLogger;
+  readonly proxyEngine: ProxyEngine;
+  readonly selectBackend: (req: IncomingMessage) => Backend | undefined;
+  readonly isDraining?: () => boolean;
+  readonly maxBodyBytes?: number;
+  readonly livenessPath?: string;
+  readonly startedAtMs?: number;
+}
+
+/**
+ * Creates the reverse-proxy HTTP request listener that validates incoming requests,
+ * selects an eligible backend, enforces draining/open-proxy guards, and streams
+ * traffic through ProxyEngine without buffering payloads.
+ */
+export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): RequestListener {
+  const { logger, proxyEngine, selectBackend } = options;
+  const startedAtMs = options.startedAtMs ?? Date.now();
+  const livenessPath = options.livenessPath ?? '/__nexuslb/health';
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const requestId = resolveRequestId(req.headers['x-request-id']);
+    const reqLogger = logger.child({
+      requestId,
+      method: req.method ?? 'UNKNOWN',
+      url: req.url ?? '',
+      remoteAddress: req.socket.remoteAddress ?? 'unknown',
+    });
+
+    res.setHeader('X-Request-Id', requestId);
+
+    try {
+      if (options.isDraining?.() === true) {
+        reqLogger.warn('Rejecting request because server is draining');
+        sendJson(
+          res,
+          503,
+          {
+            error: {
+              code: 'SERVER_SHUTTING_DOWN',
+              message: 'Server is shutting down',
+              requestId,
+            },
+          },
+          true,
+        );
+        return;
+      }
+
+      if (req.method === undefined || req.method.length === 0) {
+        throw new BadRequestError('Missing HTTP method');
+      }
+
+      if (
+        req.httpVersionMajor === 1 &&
+        req.httpVersionMinor >= 1 &&
+        (typeof req.headers.host !== 'string' || req.headers.host.trim().length === 0)
+      ) {
+        throw new BadRequestError('Missing or invalid Host header');
+      }
+
+      const target = parseRequestTarget(req.url);
+      const declaredLength = parseContentLengthHeader(req.headers['content-length']);
+      if (
+        options.maxBodyBytes !== undefined &&
+        declaredLength !== null &&
+        declaredLength > options.maxBodyBytes
+      ) {
+        throw new PayloadTooLargeError(options.maxBodyBytes);
+      }
+
+      if (req.method === 'GET' && target.pathname === livenessPath) {
+        sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            service: 'nexuslb',
+            uptimeSeconds: Number(((Date.now() - startedAtMs) / 1000).toFixed(2)),
+            requestId,
+          },
+          options.isDraining?.() === true,
+        );
+        return;
+      }
+
+      const backend = selectBackend(req);
+      if (backend === undefined) {
+        throw new ServiceUnavailableError('No healthy backend servers available');
+      }
+
+      await proxyEngine.proxy({
+        req,
+        res,
+        backend,
+        requestId,
+        closeConnection: options.isDraining?.() === true,
+      });
+    } catch (error) {
+      if (error instanceof NexusError) {
+        reqLogger.warn(
+          { errorCode: error.code, statusCode: error.statusCode, errMessage: error.message },
+          'Proxy request rejected',
+        );
+        sendJson(
+          res,
+          error.statusCode,
+          {
+            error: {
+              code: error.code,
+              message: error.message,
+              requestId,
+            },
+          },
+          error instanceof BadRequestError ||
+            error instanceof PayloadTooLargeError ||
+            error instanceof ServiceUnavailableError,
+        );
+        return;
+      }
+
+      reqLogger.error({ err: error }, 'Unhandled proxy request error');
       sendJson(
         res,
         500,

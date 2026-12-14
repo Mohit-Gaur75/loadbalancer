@@ -4,7 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
 import { createLogger } from './logging/logger.js';
+import { createTrustedProxySet } from './proxy/header-manager.js';
+import { ProxyEngine } from './proxy/proxy-engine.js';
 import { ProxyServer } from './server/proxy-server.js';
+import { createProxyRequestHandler } from './server/request-handler.js';
 import { ShutdownHandler } from './server/shutdown-handler.js';
 
 export interface AppMetadata {
@@ -49,6 +52,28 @@ async function bootstrap(): Promise<void> {
     );
   });
 
+  const proxyEngine = new ProxyEngine({
+    logger,
+    routing: config.routing,
+    trustedProxies: createTrustedProxySet(config.security.trustedProxies),
+  });
+
+  let serverRef: ProxyServer | null = null;
+  const requestListener = createProxyRequestHandler({
+    logger,
+    proxyEngine,
+    selectBackend: () => registry.getEligible()[0],
+    isDraining: () => serverRef?.isDraining() ?? false,
+    maxBodyBytes: config.server.maxBodyBytes,
+  });
+
+  const server = new ProxyServer({
+    config: config.server,
+    logger,
+    requestListener,
+  });
+  serverRef = server;
+
   logger.info(
     {
       version: metadata.version,
@@ -57,13 +82,8 @@ async function bootstrap(): Promise<void> {
       port: config.server.port,
       backends: registry.getSummary(),
     },
-    'Starting NexusLB HTTP server',
+    'Starting NexusLB reverse proxy server',
   );
-
-  const server = new ProxyServer({
-    config: config.server,
-    logger,
-  });
 
   const shutdownHandler = new ShutdownHandler({
     logger,
