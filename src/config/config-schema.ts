@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 import { parseBackendEndpoint } from '../backend/backend.js';
-import { LOG_LEVELS, type NexusConfig } from '../types/config.types.js';
+import { LOAD_BALANCER_ALGORITHMS } from '../load-balancer/backend-selector.js';
+import { HASH_KEY_SOURCES, LOG_LEVELS, type NexusConfig } from '../types/config.types.js';
 import { DEFAULT_CONFIG } from './default-config.js';
 
 const serverConfigSchema = z
@@ -125,10 +126,40 @@ const securityConfigSchema = z
   })
   .strict();
 
+const loadBalancerConfigSchema = z
+  .object({
+    algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
+    consistentHash: z
+      .object({
+        keySource: z
+          .enum(HASH_KEY_SOURCES)
+          .default(DEFAULT_CONFIG.loadBalancer.consistentHash.keySource),
+        headerName: z
+          .string()
+          .trim()
+          .min(1, 'consistentHash.headerName cannot be empty')
+          .default(DEFAULT_CONFIG.loadBalancer.consistentHash.headerName),
+        cookieName: z
+          .string()
+          .trim()
+          .min(1, 'consistentHash.cookieName cannot be empty')
+          .default(DEFAULT_CONFIG.loadBalancer.consistentHash.cookieName),
+        virtualNodes: z
+          .number()
+          .int()
+          .min(1, 'consistentHash.virtualNodes must be >= 1')
+          .default(DEFAULT_CONFIG.loadBalancer.consistentHash.virtualNodes),
+      })
+      .strict()
+      .default(DEFAULT_CONFIG.loadBalancer.consistentHash),
+  })
+  .strict();
+
 export const nexusConfigSchema = z
   .object({
     server: serverConfigSchema.default(DEFAULT_CONFIG.server),
     logging: loggingConfigSchema.default(DEFAULT_CONFIG.logging),
+    loadBalancer: loadBalancerConfigSchema.default(DEFAULT_CONFIG.loadBalancer),
     backends: backendsConfigSchema,
     routing: routingConfigSchema.default(DEFAULT_CONFIG.routing),
     security: securityConfigSchema.default({

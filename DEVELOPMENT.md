@@ -54,14 +54,14 @@
   - [x] Preserves status codes, paths, query strings, methods; supports prefix path rewriting; strips hop-by-hop headers.
   - [x] Handles backend offline (`502`) and client mid-stream disconnect without unhandled exceptions or socket leaks.
 
-### Milestone 4 — Load Balancing Algorithms
+### Milestone 4 — Load Balancing Algorithms (`Completed`)
 - **Build:** `src/load-balancer/backend-selector.ts`, `round-robin.ts`, `weighted-round-robin.ts`, `least-connections.ts`, `consistent-hashing.ts`, `load-balancer.ts`.
 - **Concepts Learned:** Traffic distribution algorithms, smooth Weighted Round Robin (NGINX-style smooth WRR vs naive bursty WRR), **active HTTP requests vs TCP sockets** distinction, Consistent Hashing rings with virtual nodes, and session affinity tradeoffs.
 - **Acceptance Criteria:**
-  - Round Robin rotates evenly across eligible backends.
-  - Smooth Weighted Round Robin distributes traffic proportionally to weights without clumping.
-  - Least Connections selects the backend with fewest `activeRequests`.
-  - Consistent Hashing deterministically routes identical keys (`ip`/`header`/`cookie`) to the same backend and minimizes key remapping when a backend is added/removed.
+  - [x] Round Robin rotates evenly across eligible backends.
+  - [x] Smooth Weighted Round Robin distributes traffic proportionally to weights without clumping.
+  - [x] Least Connections selects the backend with fewest `activeRequests`.
+  - [x] Consistent Hashing deterministically routes identical keys (`ip`/`header`/`cookie`) to the same backend and minimizes key remapping when a backend is added/removed.
 
 ### Milestone 5 — Active Backend Health Checks
 - **Build:** `src/backend/backend-health.ts`, `src/health/health-checker.ts`, `src/health/health-monitor.ts`.

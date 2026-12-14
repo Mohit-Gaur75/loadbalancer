@@ -1,8 +1,13 @@
+import type { LoadBalancerAlgorithm } from '../load-balancer/backend-selector.js';
 import type { BackendConfig } from './backend.types.js';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
 export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export const HASH_KEY_SOURCES = ['ip', 'header', 'cookie'] as const;
+
+export type HashKeySource = (typeof HASH_KEY_SOURCES)[number];
 
 export interface ServerConfig {
   readonly host: string;
@@ -16,6 +21,18 @@ export interface ServerConfig {
 
 export interface LoggingConfig {
   readonly level: LogLevel;
+}
+
+export interface ConsistentHashConfig {
+  readonly keySource: HashKeySource;
+  readonly headerName: string;
+  readonly cookieName: string;
+  readonly virtualNodes: number;
+}
+
+export interface LoadBalancerConfig {
+  readonly algorithm: LoadBalancerAlgorithm;
+  readonly consistentHash: ConsistentHashConfig;
 }
 
 export interface PathRewriteConfig {
@@ -34,6 +51,7 @@ export interface SecurityConfig {
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
+  readonly loadBalancer: LoadBalancerConfig;
   readonly backends: readonly BackendConfig[];
   readonly routing: RoutingConfig;
   readonly security: SecurityConfig;

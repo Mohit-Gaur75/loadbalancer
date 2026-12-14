@@ -1,6 +1,6 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** Active Incremental Development — **Milestone 3 Complete** (Streaming Reverse Proxy Engine Wired End-to-End)  
+> **Project Status:** Active Incremental Development — **Milestone 4 Complete** (Round Robin, Smooth WRR, Least Connections, Consistent Hashing)  
 > **Target Runtime:** Node.js LTS (verified locally on v24.13.0) + TypeScript (strict mode)
 
 **NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, and Node.js Streams). It is designed as a serious systems-engineering portfolio project to explore and implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection management, observability, and fault tolerance without relying on pre-built proxy libraries.
@@ -27,7 +27,7 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 | **HTTP Server & Lifecycle** | Custom `node:http` listener, structured Pino logging, safe malformed-request handling, graceful shutdown | Milestone 1 (Done) |
 | **Backend Registry** | Dynamic backend inventory tracking ID, URL, weight, health, active requests, failures, latency stats | Milestone 2 (Done) |
 | **Streaming Reverse Proxy** | Zero-unnecessary-buffering request/response streaming, hop-by-hop header cleanup, `X-Forwarded-*`, request IDs, path rewriting | Milestone 3 (Done) |
-| **Load Balancing** | Round Robin, Weighted Round Robin, Least Connections (explicitly modeled on active HTTP requests), Consistent Hashing (virtual nodes) | Milestone 4 |
+| **Load Balancing** | Round Robin, Weighted Round Robin, Least Connections (explicitly modeled on active HTTP requests), Consistent Hashing (virtual nodes) | Milestone 4 (Done) |
 | **Active Health Checks** | Periodic background HTTP probes via `undici` with configurable intervals, timeouts, and healthy/unhealthy thresholds | Milestone 5 |
 | **Circuit Breaker** | Per-backend `CLOSED` / `OPEN` / `HALF_OPEN` state machine protecting upstreams from cascading overload | Milestone 6 |
 | **Rate Limiting** | In-memory Token Bucket rate limiter (per client IP & global) with `429 Too Many Requests` and bounded memory eviction | Milestone 7 |

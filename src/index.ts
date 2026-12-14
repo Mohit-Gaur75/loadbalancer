@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
+import { LoadBalancer } from './load-balancer/load-balancer.js';
 import { createLogger } from './logging/logger.js';
 import { createTrustedProxySet } from './proxy/header-manager.js';
 import { ProxyEngine } from './proxy/proxy-engine.js';
@@ -52,17 +53,24 @@ async function bootstrap(): Promise<void> {
     );
   });
 
+  const trustedProxies = createTrustedProxySet(config.security.trustedProxies);
+  const loadBalancer = new LoadBalancer({
+    registry,
+    config: config.loadBalancer,
+    trustedProxies,
+  });
+
   const proxyEngine = new ProxyEngine({
     logger,
     routing: config.routing,
-    trustedProxies: createTrustedProxySet(config.security.trustedProxies),
+    trustedProxies,
   });
 
   let serverRef: ProxyServer | null = null;
   const requestListener = createProxyRequestHandler({
     logger,
     proxyEngine,
-    selectBackend: () => registry.getEligible()[0],
+    selectBackend: (req) => loadBalancer.selectBackend(req),
     isDraining: () => serverRef?.isDraining() ?? false,
     maxBodyBytes: config.server.maxBodyBytes,
   });
@@ -80,6 +88,7 @@ async function bootstrap(): Promise<void> {
       nodeVersion: metadata.nodeVersion,
       host: config.server.host,
       port: config.server.port,
+      algorithm: loadBalancer.getAlgorithm(),
       backends: registry.getSummary(),
     },
     'Starting NexusLB reverse proxy server',

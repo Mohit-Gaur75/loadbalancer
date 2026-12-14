@@ -15,6 +15,15 @@ export const DEFAULT_CONFIG: NexusConfig = {
   logging: {
     level: 'info',
   },
+  loadBalancer: {
+    algorithm: 'weighted-round-robin',
+    consistentHash: {
+      keySource: 'ip',
+      headerName: 'x-tenant-id',
+      cookieName: 'nexus_session',
+      virtualNodes: 150,
+    },
+  },
   backends: [],
   routing: {
     preserveHost: false,
