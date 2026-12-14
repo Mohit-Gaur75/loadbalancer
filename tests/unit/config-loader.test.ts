@@ -157,4 +157,35 @@ backends:
     );
     expect(() => loadConfig({ filePath: badUrl, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates routing pathRewrite and security trustedProxies', () => {
+    const valid = createTempConfigFile(
+      'routing.yaml',
+      `
+routing:
+  preserveHost: true
+  pathRewrite:
+    stripPrefix: /api
+security:
+  trustedProxies:
+    - 10.0.0.1
+`,
+    );
+    const config = loadConfig({ filePath: valid, env: {} });
+    expect(config.routing).toEqual({
+      preserveHost: true,
+      pathRewrite: { stripPrefix: '/api' },
+    });
+    expect(config.security.trustedProxies).toEqual(['10.0.0.1']);
+
+    const badPrefix = createTempConfigFile(
+      'bad-prefix.yaml',
+      `
+routing:
+  pathRewrite:
+    stripPrefix: api-without-slash
+`,
+    );
+    expect(() => loadConfig({ filePath: badPrefix, env: {} })).toThrow(ConfigError);
+  });
 });

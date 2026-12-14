@@ -99,10 +99,40 @@ const backendsConfigSchema = z
     }
   });
 
+const routingConfigSchema = z
+  .object({
+    preserveHost: z.boolean().default(DEFAULT_CONFIG.routing.preserveHost),
+    pathRewrite: z
+      .object({
+        stripPrefix: z
+          .string()
+          .trim()
+          .refine((val) => val === '' || val.startsWith('/'), {
+            message: 'routing.pathRewrite.stripPrefix must be empty or start with "/"',
+          })
+          .default(DEFAULT_CONFIG.routing.pathRewrite.stripPrefix),
+      })
+      .strict()
+      .default(DEFAULT_CONFIG.routing.pathRewrite),
+  })
+  .strict();
+
+const securityConfigSchema = z
+  .object({
+    trustedProxies: z
+      .array(z.string().trim().min(1, 'trusted proxy entry cannot be empty'))
+      .default([...DEFAULT_CONFIG.security.trustedProxies]),
+  })
+  .strict();
+
 export const nexusConfigSchema = z
   .object({
     server: serverConfigSchema.default(DEFAULT_CONFIG.server),
     logging: loggingConfigSchema.default(DEFAULT_CONFIG.logging),
     backends: backendsConfigSchema,
+    routing: routingConfigSchema.default(DEFAULT_CONFIG.routing),
+    security: securityConfigSchema.default({
+      trustedProxies: [...DEFAULT_CONFIG.security.trustedProxies],
+    }),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

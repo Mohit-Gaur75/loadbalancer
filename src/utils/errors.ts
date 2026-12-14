@@ -64,3 +64,30 @@ export class NotFoundError extends NexusError {
     super(message, 'NOT_FOUND', 404);
   }
 }
+
+/**
+ * Raised when an upstream backend refuses connection, resets, or returns an invalid response.
+ */
+export class BadGatewayError extends NexusError {
+  public constructor(message = 'Upstream server failed to respond', cause?: unknown) {
+    super(message, 'BAD_GATEWAY', 502, cause);
+  }
+}
+
+/**
+ * Raised when no eligible backend server is available to handle the request.
+ */
+export class ServiceUnavailableError extends NexusError {
+  public constructor(message = 'No healthy backend servers available', cause?: unknown) {
+    super(message, 'NO_HEALTHY_BACKENDS', 503, cause);
+  }
+}
+
+/**
+ * Raised when an upstream backend fails to connect or respond within configured timeout bounds.
+ */
+export class GatewayTimeoutError extends NexusError {
+  public constructor(message = 'Upstream server timed out', cause?: unknown) {
+    super(message, 'GATEWAY_TIMEOUT', 504, cause);
+  }
+}

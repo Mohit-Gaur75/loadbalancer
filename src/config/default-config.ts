@@ -16,4 +16,13 @@ export const DEFAULT_CONFIG: NexusConfig = {
     level: 'info',
   },
   backends: [],
+  routing: {
+    preserveHost: false,
+    pathRewrite: {
+      stripPrefix: '',
+    },
+  },
+  security: {
+    trustedProxies: ['127.0.0.1', '::1'],
+  },
 };

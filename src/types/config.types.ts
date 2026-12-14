@@ -18,8 +18,23 @@ export interface LoggingConfig {
   readonly level: LogLevel;
 }
 
+export interface PathRewriteConfig {
+  readonly stripPrefix: string;
+}
+
+export interface RoutingConfig {
+  readonly preserveHost: boolean;
+  readonly pathRewrite: PathRewriteConfig;
+}
+
+export interface SecurityConfig {
+  readonly trustedProxies: readonly string[];
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
   readonly backends: readonly BackendConfig[];
+  readonly routing: RoutingConfig;
+  readonly security: SecurityConfig;
 }
