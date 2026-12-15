@@ -266,6 +266,42 @@ const retryConfigSchema = z
     path: ['maxDelayMs'],
   });
 
+const connectionPoolConfigSchema = z
+  .object({
+    keepAlive: z.boolean().default(DEFAULT_CONFIG.connectionPool.keepAlive),
+    maxSocketsPerBackend: z
+      .number()
+      .int('connectionPool.maxSocketsPerBackend must be an integer')
+      .min(1, 'connectionPool.maxSocketsPerBackend must be >= 1')
+      .default(DEFAULT_CONFIG.connectionPool.maxSocketsPerBackend),
+    maxFreeSocketsPerBackend: z
+      .number()
+      .int('connectionPool.maxFreeSocketsPerBackend must be an integer')
+      .min(0, 'connectionPool.maxFreeSocketsPerBackend must be >= 0')
+      .default(DEFAULT_CONFIG.connectionPool.maxFreeSocketsPerBackend),
+    idleSocketTimeoutMs: z
+      .number()
+      .int('connectionPool.idleSocketTimeoutMs must be an integer')
+      .positive('connectionPool.idleSocketTimeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.connectionPool.idleSocketTimeoutMs),
+    connectTimeoutMs: z
+      .number()
+      .int('connectionPool.connectTimeoutMs must be an integer')
+      .positive('connectionPool.connectTimeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.connectionPool.connectTimeoutMs),
+    responseTimeoutMs: z
+      .number()
+      .int('connectionPool.responseTimeoutMs must be an integer')
+      .positive('connectionPool.responseTimeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.connectionPool.responseTimeoutMs),
+  })
+  .strict()
+  .refine((pool) => pool.maxFreeSocketsPerBackend <= pool.maxSocketsPerBackend, {
+    message:
+      'connectionPool.maxFreeSocketsPerBackend must be <= connectionPool.maxSocketsPerBackend',
+    path: ['maxFreeSocketsPerBackend'],
+  });
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -316,5 +352,6 @@ export const nexusConfigSchema = z
       retryableMethods: [...DEFAULT_CONFIG.retry.retryableMethods],
       retryableStatusCodes: [...DEFAULT_CONFIG.retry.retryableStatusCodes],
     }),
+    connectionPool: connectionPoolConfigSchema.default(DEFAULT_CONFIG.connectionPool),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

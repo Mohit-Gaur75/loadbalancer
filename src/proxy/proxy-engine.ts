@@ -3,8 +3,10 @@ import type https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { Backend } from '../backend/backend.js';
+import { DEFAULT_CONFIG } from '../config/default-config.js';
 import type { AppLogger } from '../logging/logger.js';
-import type { RoutingConfig } from '../types/config.types.js';
+import { TimeoutManager } from '../resilience/timeout-manager.js';
+import type { ConnectionPoolConfig, RoutingConfig } from '../types/config.types.js';
 import { type NexusError, PayloadTooLargeError } from '../utils/errors.js';
 import { mapUpstreamError, sendProxyError } from './error-handler.js';
 import { buildUpstreamHeaders, rewriteRequestPath } from './header-manager.js';
@@ -15,6 +17,7 @@ export interface ProxyEngineOptions {
   readonly routing: RoutingConfig;
   readonly trustedProxies: ReadonlySet<string>;
   readonly upstreamTimeoutMs?: number;
+  readonly connectionPool?: ConnectionPoolConfig;
 }
 
 export interface ProxyDispatchOptions {
@@ -53,13 +56,18 @@ export class ProxyEngine {
   private readonly logger: AppLogger;
   private readonly routing: RoutingConfig;
   private readonly trustedProxies: ReadonlySet<string>;
+  private readonly connectionPool: ConnectionPoolConfig;
   private readonly defaultUpstreamTimeoutMs: number;
 
   public constructor(options: ProxyEngineOptions) {
     this.logger = options.logger;
     this.routing = options.routing;
     this.trustedProxies = options.trustedProxies;
-    this.defaultUpstreamTimeoutMs = options.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
+    this.connectionPool = options.connectionPool ?? DEFAULT_CONFIG.connectionPool;
+    this.defaultUpstreamTimeoutMs =
+      options.upstreamTimeoutMs ??
+      options.connectionPool?.responseTimeoutMs ??
+      DEFAULT_UPSTREAM_TIMEOUT_MS;
   }
 
   public async proxy(options: ProxyDispatchOptions): Promise<ProxyDispatchResult> {
@@ -89,6 +97,11 @@ export class ProxyEngine {
     });
 
     const timeoutMs = options.timeoutMs ?? this.defaultUpstreamTimeoutMs;
+    const timeoutManager = new TimeoutManager({
+      connectTimeoutMs: this.connectionPool.connectTimeoutMs,
+      responseTimeoutMs: timeoutMs,
+      idleSocketTimeoutMs: this.connectionPool.idleSocketTimeoutMs,
+    });
     let bodyBytesForwarded = 0;
     backend.incrementActiveRequests();
 
@@ -101,10 +114,11 @@ export class ProxyEngine {
         upstreamPath,
         headers: upstreamHeaders,
         timeoutMs,
+        agent: options.agent ?? backend.getAgent(),
+        timeoutManager,
         onBodyBytes: (chunkBytes: number) => {
           bodyBytesForwarded += chunkBytes;
         },
-        ...(options.agent !== undefined ? { agent: options.agent } : {}),
         ...(options.closeConnection === true ? { closeConnection: true } : {}),
         ...(options.shouldRetryStatus !== undefined
           ? { shouldRetryStatus: options.shouldRetryStatus }

@@ -1,9 +1,16 @@
+import http from 'node:http';
+import https from 'node:https';
+import type { Socket } from 'node:net';
+
+import { DEFAULT_CONFIG } from '../config/default-config.js';
 import type {
   BackendConfig,
+  BackendPoolStats,
   BackendProtocol,
   BackendSnapshot,
   ParsedBackendEndpoint,
 } from '../types/backend.types.js';
+import type { ConnectionPoolConfig } from '../types/config.types.js';
 import { ConfigError } from '../utils/errors.js';
 import {
   isBackendRoutable,
@@ -59,9 +66,19 @@ export function parseBackendEndpoint(rawUrl: string): ParsedBackendEndpoint {
   };
 }
 
+function countAgentMapSockets(map: NodeJS.ReadOnlyDict<Socket[] | unknown[]>): number {
+  let total = 0;
+  for (const entries of Object.values(map)) {
+    if (entries !== undefined) {
+      total += entries.length;
+    }
+  }
+  return total;
+}
+
 /**
  * Represents a single registered upstream backend server along with its live runtime
- * request counters, health status, administrative state, and latency statistics.
+ * request counters, health status, administrative state, latency statistics, and agent pool.
  */
 export class Backend {
   public readonly id: string;
@@ -71,6 +88,7 @@ export class Backend {
   public readonly port: number;
   public readonly basePath: string;
 
+  private readonly agent: http.Agent | https.Agent;
   private weight: number;
   private healthStatus: BackendHealthStatus = 'HEALTHY';
   private adminState: BackendAdminState = 'ACTIVE';
@@ -81,7 +99,10 @@ export class Backend {
   private lastHealthCheckAt: Date | null = null;
   private readonly latencyTracker = new ResponseTimeTracker();
 
-  public constructor(config: BackendConfig) {
+  public constructor(
+    config: BackendConfig,
+    poolConfig: ConnectionPoolConfig = DEFAULT_CONFIG.connectionPool,
+  ) {
     const trimmedId = config.id.trim();
     if (trimmedId.length === 0) {
       throw new ConfigError('Backend id cannot be empty');
@@ -98,6 +119,32 @@ export class Backend {
     this.port = endpoint.port;
     this.basePath = endpoint.basePath;
     this.weight = config.weight;
+
+    const agentOptions: http.AgentOptions = {
+      keepAlive: poolConfig.keepAlive,
+      maxSockets: poolConfig.maxSocketsPerBackend,
+      maxFreeSockets: poolConfig.maxFreeSocketsPerBackend,
+      timeout: poolConfig.idleSocketTimeoutMs,
+      keepAliveMsecs: 1_000,
+    };
+    this.agent =
+      this.protocol === 'https:' ? new https.Agent(agentOptions) : new http.Agent(agentOptions);
+  }
+
+  public getAgent(): http.Agent | https.Agent {
+    return this.agent;
+  }
+
+  public getPoolStats(): BackendPoolStats {
+    return {
+      activeSockets: countAgentMapSockets(this.agent.sockets),
+      freeSockets: countAgentMapSockets(this.agent.freeSockets),
+      pendingRequests: countAgentMapSockets(this.agent.requests),
+    };
+  }
+
+  public destroyPool(): void {
+    this.agent.destroy();
   }
 
   public getWeight(): number {

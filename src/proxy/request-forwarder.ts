@@ -6,7 +6,7 @@ import http, {
 import https from 'node:https';
 
 import type { Backend } from '../backend/backend.js';
-import { GatewayTimeoutError } from '../utils/errors.js';
+import { TimeoutManager } from '../resilience/timeout-manager.js';
 import { relayUpstreamResponse } from './response-handler.js';
 
 export interface ForwardRequestOptions {
@@ -18,6 +18,7 @@ export interface ForwardRequestOptions {
   readonly headers: OutgoingHttpHeaders;
   readonly timeoutMs: number;
   readonly agent?: http.Agent | https.Agent;
+  readonly timeoutManager?: TimeoutManager;
   readonly closeConnection?: boolean;
   readonly shouldRetryStatus?: (statusCode: number) => boolean;
   readonly onBodyBytes?: (chunkBytes: number) => void;
@@ -66,11 +67,16 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
     method: req.method ?? 'GET',
     path: upstreamPath,
     headers,
+    agent: options.agent ?? backend.getAgent(),
   };
 
-  if (options.agent !== undefined) {
-    requestOptions.agent = options.agent;
-  }
+  const activeTimeoutManager =
+    options.timeoutManager ??
+    new TimeoutManager({
+      connectTimeoutMs: timeoutMs,
+      responseTimeoutMs: timeoutMs,
+      idleSocketTimeoutMs: timeoutMs,
+    });
 
   return new Promise<ForwardRequestResult>((resolve, reject) => {
     let settled = false;
@@ -78,6 +84,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
     let bodyBytesForwarded = 0;
 
     const proxyReq = requestFn(requestOptions);
+    let timeoutCleanup: (() => void) | null = null;
 
     const ignoreLateError = (): void => {
       // Absorb teardown-induced errors (e.g. socket hang up after proxyReq.destroy()).
@@ -89,6 +96,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
     };
 
     const cleanup = (): void => {
+      timeoutCleanup?.();
       proxyReq.setTimeout(0);
       proxyReq.off('response', onResponse);
       proxyReq.off('error', onProxyReqError);
@@ -178,9 +186,16 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
       }
     };
 
-    proxyReq.setTimeout(timeoutMs, () => {
-      proxyReq.destroy(new GatewayTimeoutError('Upstream server timed out'));
+    const timeoutController = activeTimeoutManager.attach({
+      proxyReq,
+      onTimeout: (timeoutError) => {
+        if (!settled) {
+          proxyReq.destroy(timeoutError);
+          fail(timeoutError);
+        }
+      },
     });
+    timeoutCleanup = timeoutController.cleanup;
 
     proxyReq.once('response', onResponse);
     proxyReq.on('error', onProxyReqError);

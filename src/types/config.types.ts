@@ -85,6 +85,15 @@ export interface RetryConfig {
   readonly retryableStatusCodes: readonly number[];
 }
 
+export interface ConnectionPoolConfig {
+  readonly keepAlive: boolean;
+  readonly maxSocketsPerBackend: number;
+  readonly maxFreeSocketsPerBackend: number;
+  readonly idleSocketTimeoutMs: number;
+  readonly connectTimeoutMs: number;
+  readonly responseTimeoutMs: number;
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -96,4 +105,5 @@ export interface NexusConfig {
   readonly circuitBreaker: CircuitBreakerConfig;
   readonly rateLimit: RateLimitConfig;
   readonly retry: RetryConfig;
+  readonly connectionPool: ConnectionPoolConfig;
 }

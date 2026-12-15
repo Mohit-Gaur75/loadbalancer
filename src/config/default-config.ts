@@ -67,4 +67,12 @@ export const DEFAULT_CONFIG: NexusConfig = {
     retryableMethods: ['GET', 'HEAD', 'OPTIONS'],
     retryableStatusCodes: [502, 503, 504],
   },
+  connectionPool: {
+    keepAlive: true,
+    maxSocketsPerBackend: 100,
+    maxFreeSocketsPerBackend: 20,
+    idleSocketTimeoutMs: 30_000,
+    connectTimeoutMs: 3_000,
+    responseTimeoutMs: 15_000,
+  },
 };

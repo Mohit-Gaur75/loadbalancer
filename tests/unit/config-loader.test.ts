@@ -350,4 +350,38 @@ retry:
     );
     expect(() => loadConfig({ filePath: badDelayRange, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates connectionPool configuration and enforces maxFreeSocketsPerBackend <= maxSocketsPerBackend', () => {
+    const validPool = createTempConfigFile(
+      'pool.yaml',
+      `
+connectionPool:
+  keepAlive: false
+  maxSocketsPerBackend: 50
+  maxFreeSocketsPerBackend: 10
+  idleSocketTimeoutMs: 20000
+  connectTimeoutMs: 1500
+  responseTimeoutMs: 8000
+`,
+    );
+    const config = loadConfig({ filePath: validPool, env: {} });
+    expect(config.connectionPool).toEqual({
+      keepAlive: false,
+      maxSocketsPerBackend: 50,
+      maxFreeSocketsPerBackend: 10,
+      idleSocketTimeoutMs: 20_000,
+      connectTimeoutMs: 1_500,
+      responseTimeoutMs: 8_000,
+    });
+
+    const badFreeSockets = createTempConfigFile(
+      'bad-pool.yaml',
+      `
+connectionPool:
+  maxSocketsPerBackend: 10
+  maxFreeSocketsPerBackend: 20
+`,
+    );
+    expect(() => loadConfig({ filePath: badFreeSockets, env: {} })).toThrow(ConfigError);
+  });
 });

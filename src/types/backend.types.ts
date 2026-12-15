@@ -20,6 +20,12 @@ export interface ParsedBackendEndpoint {
   readonly baseUrl: string;
 }
 
+export interface BackendPoolStats {
+  readonly activeSockets: number;
+  readonly freeSockets: number;
+  readonly pendingRequests: number;
+}
+
 export interface BackendSnapshot {
   readonly id: string;
   readonly url: string;

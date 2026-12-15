@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 
 import type { BackendConfig, BackendSnapshot } from '../types/backend.types.js';
+import type { ConnectionPoolConfig } from '../types/config.types.js';
 import { ConflictError, NotFoundError } from '../utils/errors.js';
 import { Backend } from './backend.js';
 import type { BackendAdminState, BackendHealthStatus } from './backend-status.js';
@@ -35,6 +36,10 @@ export interface RegistrySummary {
   readonly activeRequests: number;
 }
 
+export interface BackendRegistryOptions {
+  readonly poolConfig?: ConnectionPoolConfig;
+}
+
 /**
  * Maintains the live inventory of upstream Backend instances and emits typed
  * lifecycle and health transition events for decoupled logging and metrics.
@@ -42,14 +47,19 @@ export interface RegistrySummary {
 export class BackendRegistry {
   private readonly backends = new Map<string, Backend>();
   private readonly emitter = new EventEmitter();
+  private readonly poolConfig: ConnectionPoolConfig | undefined;
 
-  public constructor(initialBackends: readonly BackendConfig[] = []) {
+  public constructor(
+    initialBackends: readonly BackendConfig[] = [],
+    options?: BackendRegistryOptions,
+  ) {
+    this.poolConfig = options?.poolConfig;
     const seen = new Set<string>();
     const constructed: Backend[] = [];
 
     // Validate and instantiate all initial backends before mutating registry state.
     for (const config of initialBackends) {
-      const backend = new Backend(config);
+      const backend = new Backend(config, this.poolConfig);
       if (seen.has(backend.id)) {
         throw new ConflictError(`Duplicate backend id "${backend.id}"`);
       }
@@ -86,7 +96,7 @@ export class BackendRegistry {
   }
 
   public register(config: BackendConfig): Backend {
-    const backend = new Backend(config);
+    const backend = new Backend(config, this.poolConfig);
     if (this.backends.has(backend.id)) {
       throw new ConflictError(`Backend "${backend.id}" is already registered`);
     }
@@ -100,8 +110,15 @@ export class BackendRegistry {
     const backend = this.getOrThrow(id);
     const snapshot = backend.getSnapshot();
     this.backends.delete(backend.id);
+    backend.destroyPool();
     this.emit('backend:removed', snapshot);
     return snapshot;
+  }
+
+  public destroyAllPools(): void {
+    for (const backend of this.backends.values()) {
+      backend.destroyPool();
+    }
   }
 
   public get(id: string): Backend | undefined {

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import https from 'node:https';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Backend, parseBackendEndpoint } from '../../src/backend/backend.js';
 import { isBackendRoutable, ResponseTimeTracker } from '../../src/backend/backend-status.js';
@@ -138,5 +140,36 @@ describe('Backend', () => {
     expect(() => {
       backend.setWeight(0);
     }).toThrow(ConfigError);
+  });
+
+  it('creates isolated http/https Agents, reports pool stats, and destroys pool cleanly', () => {
+    const httpBackend = new Backend(
+      { id: 'b-http', url: 'http://127.0.0.1:3001', weight: 1 },
+      {
+        keepAlive: true,
+        maxSocketsPerBackend: 25,
+        maxFreeSocketsPerBackend: 5,
+        idleSocketTimeoutMs: 10_000,
+        connectTimeoutMs: 1_000,
+        responseTimeoutMs: 5_000,
+      },
+    );
+    const httpAgent = httpBackend.getAgent();
+    expect(httpAgent).toBeInstanceOf(http.Agent);
+    expect(httpAgent.maxSockets).toBe(25);
+    expect(httpAgent.maxFreeSockets).toBe(5);
+    expect(httpBackend.getPoolStats()).toEqual({
+      activeSockets: 0,
+      freeSockets: 0,
+      pendingRequests: 0,
+    });
+
+    const destroySpy = vi.spyOn(httpAgent, 'destroy');
+    httpBackend.destroyPool();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+
+    const httpsBackend = new Backend({ id: 'b-https', url: 'https://localhost:3443', weight: 1 });
+    expect(httpsBackend.getAgent()).toBeInstanceOf(https.Agent);
+    httpsBackend.destroyPool();
   });
 });

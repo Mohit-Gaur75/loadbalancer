@@ -44,7 +44,9 @@ async function bootstrap(): Promise<void> {
   const metadata = getAppMetadata();
   const config = loadConfig({ allowMissingFile: true });
   const logger = createLogger({ level: config.logging.level });
-  const registry = new BackendRegistry(config.backends);
+  const registry = new BackendRegistry(config.backends, {
+    poolConfig: config.connectionPool,
+  });
 
   registry.on('backend:healthChanged', ({ backend, previous, current }) => {
     logger.warn({ backendId: backend.id, previous, current }, 'Backend health status transitioned');
@@ -84,6 +86,7 @@ async function bootstrap(): Promise<void> {
     logger,
     routing: config.routing,
     trustedProxies,
+    connectionPool: config.connectionPool,
   });
 
   let serverRef: ProxyServer | null = null;
@@ -160,6 +163,13 @@ async function bootstrap(): Promise<void> {
       name: 'proxy-http-server',
       run: async (timeoutMs) => {
         await server.gracefulStop(timeoutMs);
+      },
+    });
+
+    shutdownHandler.register({
+      name: 'backend-pools',
+      run: () => {
+        registry.destroyAllPools();
       },
     });
 
