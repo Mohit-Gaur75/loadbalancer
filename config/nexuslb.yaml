@@ -42,3 +42,11 @@ security:
   trustedProxies:
     - 127.0.0.1
     - '::1'
+
+healthCheck:
+  enabled: true
+  path: /health
+  intervalMs: 5000
+  timeoutMs: 2000
+  unhealthyThreshold: 3
+  healthyThreshold: 2

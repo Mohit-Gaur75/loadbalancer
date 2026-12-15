@@ -126,6 +126,40 @@ const securityConfigSchema = z
   })
   .strict();
 
+const healthCheckConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.healthCheck.enabled),
+    path: z
+      .string()
+      .trim()
+      .min(1, 'healthCheck.path cannot be empty')
+      .refine((val) => val.startsWith('/'), {
+        message: 'healthCheck.path must start with "/"',
+      })
+      .default(DEFAULT_CONFIG.healthCheck.path),
+    intervalMs: z
+      .number()
+      .int('healthCheck.intervalMs must be an integer')
+      .positive('healthCheck.intervalMs must be > 0')
+      .default(DEFAULT_CONFIG.healthCheck.intervalMs),
+    timeoutMs: z
+      .number()
+      .int('healthCheck.timeoutMs must be an integer')
+      .positive('healthCheck.timeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.healthCheck.timeoutMs),
+    unhealthyThreshold: z
+      .number()
+      .int('healthCheck.unhealthyThreshold must be an integer')
+      .min(1, 'healthCheck.unhealthyThreshold must be >= 1')
+      .default(DEFAULT_CONFIG.healthCheck.unhealthyThreshold),
+    healthyThreshold: z
+      .number()
+      .int('healthCheck.healthyThreshold must be an integer')
+      .min(1, 'healthCheck.healthyThreshold must be >= 1')
+      .default(DEFAULT_CONFIG.healthCheck.healthyThreshold),
+  })
+  .strict();
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -165,5 +199,6 @@ export const nexusConfigSchema = z
     security: securityConfigSchema.default({
       trustedProxies: [...DEFAULT_CONFIG.security.trustedProxies],
     }),
+    healthCheck: healthCheckConfigSchema.default(DEFAULT_CONFIG.healthCheck),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

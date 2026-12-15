@@ -34,4 +34,12 @@ export const DEFAULT_CONFIG: NexusConfig = {
   security: {
     trustedProxies: ['127.0.0.1', '::1'],
   },
+  healthCheck: {
+    enabled: true,
+    path: '/health',
+    intervalMs: 5_000,
+    timeoutMs: 2_000,
+    unhealthyThreshold: 3,
+    healthyThreshold: 2,
+  },
 };

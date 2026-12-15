@@ -48,6 +48,15 @@ export interface SecurityConfig {
   readonly trustedProxies: readonly string[];
 }
 
+export interface HealthCheckConfig {
+  readonly enabled: boolean;
+  readonly path: string;
+  readonly intervalMs: number;
+  readonly timeoutMs: number;
+  readonly unhealthyThreshold: number;
+  readonly healthyThreshold: number;
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -55,4 +64,5 @@ export interface NexusConfig {
   readonly backends: readonly BackendConfig[];
   readonly routing: RoutingConfig;
   readonly security: SecurityConfig;
+  readonly healthCheck: HealthCheckConfig;
 }

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
+import { HealthMonitor } from './health/health-monitor.js';
 import { LoadBalancer } from './load-balancer/load-balancer.js';
 import { createLogger } from './logging/logger.js';
 import { createTrustedProxySet } from './proxy/header-manager.js';
@@ -94,6 +95,14 @@ async function bootstrap(): Promise<void> {
     'Starting NexusLB reverse proxy server',
   );
 
+  const healthMonitor = config.healthCheck.enabled
+    ? new HealthMonitor({
+        registry,
+        config: config.healthCheck,
+        logger,
+      })
+    : null;
+
   const shutdownHandler = new ShutdownHandler({
     logger,
     timeoutMs: config.server.shutdownTimeoutMs,
@@ -104,19 +113,29 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  shutdownHandler.register({
-    name: 'proxy-http-server',
-    run: async (timeoutMs) => {
-      await server.gracefulStop(timeoutMs);
-    },
-  });
-
   shutdownHandler.installSignalHandlers();
 
   try {
+    if (healthMonitor !== null) {
+      healthMonitor.start();
+      shutdownHandler.register({
+        name: 'health-monitor',
+        run: async () => {
+          await healthMonitor.stop();
+        },
+      });
+    }
+
+    shutdownHandler.register({
+      name: 'proxy-http-server',
+      run: async (timeoutMs) => {
+        await server.gracefulStop(timeoutMs);
+      },
+    });
+
     await server.start();
   } catch (error) {
-    shutdownHandler.uninstallSignalHandlers();
+    await shutdownHandler.shutdown('startup-failure');
     throw error;
   }
 }

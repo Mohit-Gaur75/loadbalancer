@@ -188,4 +188,46 @@ routing:
     );
     expect(() => loadConfig({ filePath: badPrefix, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates healthCheck configuration and rejects invalid paths or thresholds', () => {
+    const validHealth = createTempConfigFile(
+      'health.yaml',
+      `
+healthCheck:
+  enabled: false
+  path: /readyz
+  intervalMs: 2500
+  timeoutMs: 1000
+  unhealthyThreshold: 4
+  healthyThreshold: 3
+`,
+    );
+    const config = loadConfig({ filePath: validHealth, env: {} });
+    expect(config.healthCheck).toEqual({
+      enabled: false,
+      path: '/readyz',
+      intervalMs: 2500,
+      timeoutMs: 1000,
+      unhealthyThreshold: 4,
+      healthyThreshold: 3,
+    });
+
+    const badPath = createTempConfigFile(
+      'bad-health-path.yaml',
+      `
+healthCheck:
+  path: health-no-slash
+`,
+    );
+    expect(() => loadConfig({ filePath: badPath, env: {} })).toThrow(ConfigError);
+
+    const badThreshold = createTempConfigFile(
+      'bad-health-threshold.yaml',
+      `
+healthCheck:
+  unhealthyThreshold: 0
+`,
+    );
+    expect(() => loadConfig({ filePath: badThreshold, env: {} })).toThrow(ConfigError);
+  });
 });
