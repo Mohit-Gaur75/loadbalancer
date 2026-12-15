@@ -103,3 +103,33 @@ export class CircuitOpenError extends NexusError {
     this.backendId = backendId;
   }
 }
+
+export type RateLimitScope = 'ip' | 'global';
+
+export interface RateLimitErrorDetails {
+  readonly scope: RateLimitScope;
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resetEpochSeconds: number;
+  readonly retryAfterSeconds: number;
+}
+
+/**
+ * Raised when a client or global token bucket is exhausted.
+ */
+export class RateLimitError extends NexusError {
+  public readonly scope: RateLimitScope;
+  public readonly limit: number;
+  public readonly remaining: number;
+  public readonly resetEpochSeconds: number;
+  public readonly retryAfterSeconds: number;
+
+  public constructor(details: RateLimitErrorDetails, message = 'Rate limit exceeded') {
+    super(message, 'RATE_LIMIT_EXCEEDED', 429);
+    this.scope = details.scope;
+    this.limit = details.limit;
+    this.remaining = details.remaining;
+    this.resetEpochSeconds = details.resetEpochSeconds;
+    this.retryAfterSeconds = details.retryAfterSeconds;
+  }
+}

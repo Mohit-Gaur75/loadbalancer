@@ -190,6 +190,38 @@ const circuitBreakerConfigSchema = z
   })
   .strict();
 
+const rateLimitConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.rateLimit.enabled),
+    requestsPerSecond: z
+      .number()
+      .positive('rateLimit.requestsPerSecond must be > 0')
+      .default(DEFAULT_CONFIG.rateLimit.requestsPerSecond),
+    burstCapacity: z
+      .number()
+      .min(1, 'rateLimit.burstCapacity must be >= 1')
+      .default(DEFAULT_CONFIG.rateLimit.burstCapacity),
+    globalRequestsPerSecond: z
+      .number()
+      .positive('rateLimit.globalRequestsPerSecond must be > 0')
+      .default(DEFAULT_CONFIG.rateLimit.globalRequestsPerSecond),
+    globalBurstCapacity: z
+      .number()
+      .min(1, 'rateLimit.globalBurstCapacity must be >= 1')
+      .default(DEFAULT_CONFIG.rateLimit.globalBurstCapacity),
+    maxTrackedClients: z
+      .number()
+      .int('rateLimit.maxTrackedClients must be an integer')
+      .min(1, 'rateLimit.maxTrackedClients must be >= 1')
+      .default(DEFAULT_CONFIG.rateLimit.maxTrackedClients),
+    clientTtlMs: z
+      .number()
+      .int('rateLimit.clientTtlMs must be an integer')
+      .positive('rateLimit.clientTtlMs must be > 0')
+      .default(DEFAULT_CONFIG.rateLimit.clientTtlMs),
+  })
+  .strict();
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -234,5 +266,6 @@ export const nexusConfigSchema = z
       ...DEFAULT_CONFIG.circuitBreaker,
       failureStatusCodes: [...DEFAULT_CONFIG.circuitBreaker.failureStatusCodes],
     }),
+    rateLimit: rateLimitConfigSchema.default(DEFAULT_CONFIG.rateLimit),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

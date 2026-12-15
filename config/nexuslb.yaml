@@ -57,3 +57,12 @@ circuitBreaker:
   recoveryTimeoutMs: 15000
   halfOpenMaxProbes: 2
   failureStatusCodes: [502, 503, 504]
+
+rateLimit:
+  enabled: true
+  requestsPerSecond: 100
+  burstCapacity: 200
+  globalRequestsPerSecond: 1000
+  globalBurstCapacity: 2000
+  maxTrackedClients: 10000
+  clientTtlMs: 300000

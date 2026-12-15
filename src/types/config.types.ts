@@ -65,6 +65,16 @@ export interface CircuitBreakerConfig {
   readonly failureStatusCodes: readonly number[];
 }
 
+export interface RateLimitConfig {
+  readonly enabled: boolean;
+  readonly requestsPerSecond: number;
+  readonly burstCapacity: number;
+  readonly globalRequestsPerSecond: number;
+  readonly globalBurstCapacity: number;
+  readonly maxTrackedClients: number;
+  readonly clientTtlMs: number;
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -74,4 +84,5 @@ export interface NexusConfig {
   readonly security: SecurityConfig;
   readonly healthCheck: HealthCheckConfig;
   readonly circuitBreaker: CircuitBreakerConfig;
+  readonly rateLimit: RateLimitConfig;
 }

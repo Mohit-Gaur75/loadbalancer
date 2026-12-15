@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Backend } from '../../src/backend/backend.js';
 import { BackendRegistry } from '../../src/backend/backend-registry.js';
 import { createLogger } from '../../src/logging/logger.js';
+import { createTrustedProxySet } from '../../src/proxy/header-manager.js';
 import type { ProxyEngine } from '../../src/proxy/proxy-engine.js';
 import { CircuitBreakerRegistry } from '../../src/resilience/circuit-breaker.js';
+import { TokenBucketRateLimiter } from '../../src/resilience/rate-limiter.js';
 import {
   createProxyRequestHandler,
   parseContentLengthHeader,
@@ -161,5 +163,115 @@ describe('createProxyRequestHandler with circuitBreakers', () => {
     expect(circuitBreakers.isAvailable('b2')).toBe(false);
 
     circuitBreakers.dispose();
+  });
+});
+
+describe('createProxyRequestHandler with rateLimiter', () => {
+  it('exempts /__nexuslb/health, blocks spoofed X-Forwarded-For from untrusted peers, and returns 429 headers', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const registry = new BackendRegistry([{ id: 'b1', url: 'http://127.0.0.1:3001', weight: 1 }]);
+    const b1 = registry.getOrThrow('b1');
+    const rateLimiter = new TokenBucketRateLimiter({
+      config: {
+        enabled: true,
+        requestsPerSecond: 1,
+        burstCapacity: 1,
+        globalRequestsPerSecond: 100,
+        globalBurstCapacity: 100,
+        maxTrackedClients: 100,
+        clientTtlMs: 60_000,
+      },
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const proxyMock = vi.fn().mockResolvedValue({
+      backendId: 'b1',
+      statusCode: 200,
+      durationMs: 2,
+      outcome: 'completed',
+    });
+    const proxyEngine = { proxy: proxyMock } as unknown as ProxyEngine;
+
+    const handler = createProxyRequestHandler({
+      logger,
+      proxyEngine,
+      selectBackend: () => b1,
+      rateLimiter,
+      trustedProxies: createTrustedProxySet(['127.0.0.1']),
+    });
+
+    const makeReq = (remoteAddress: string, url: string, xff?: string): IncomingMessage =>
+      ({
+        method: 'GET',
+        url,
+        httpVersionMajor: 1,
+        httpVersionMinor: 1,
+        headers: {
+          host: 'localhost:8080',
+          ...(xff !== undefined ? { 'x-forwarded-for': xff } : {}),
+        },
+        socket: { remoteAddress },
+      }) as unknown as IncomingMessage;
+
+    const makeRes = (): {
+      res: ServerResponse;
+      headers: Map<string, string>;
+      statusCode: { value: number };
+      body: { value: string };
+    } => {
+      const headers = new Map<string, string>();
+      const statusCode = { value: 0 };
+      const body = { value: '' };
+      const res = {
+        setHeader: vi.fn((k: string, v: string) => {
+          headers.set(k.toLowerCase(), v);
+        }),
+        writeHead: vi.fn((code: number, extra?: Record<string, string>) => {
+          statusCode.value = code;
+          if (extra !== undefined) {
+            for (const [k, v] of Object.entries(extra)) {
+              headers.set(k.toLowerCase(), v);
+            }
+          }
+        }),
+        end: vi.fn((chunk?: string) => {
+          if (typeof chunk === 'string') {
+            body.value = chunk;
+          }
+        }),
+        writableEnded: false,
+        destroyed: false,
+      } as unknown as ServerResponse;
+      return { res, headers, statusCode, body };
+    };
+
+    // Untrusted peer 203.0.113.5 uses its single token (even with forged XFF)
+    const r1 = makeRes();
+    handler(makeReq('203.0.113.5', '/orders', '198.51.100.1'), r1.res);
+    await vi.waitFor(() => {
+      expect(proxyMock).toHaveBeenCalledTimes(1);
+    });
+    expect(r1.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(r1.headers.get('x-ratelimit-remaining')).toBe('0');
+
+    // Second request from same untrusted peer with DIFFERENT forged XFF must still be 429
+    const r2 = makeRes();
+    handler(makeReq('203.0.113.5', '/orders', '198.51.100.99'), r2.res);
+    await vi.waitFor(() => {
+      expect(r2.statusCode.value).toBe(429);
+    });
+    expect(r2.headers.get('retry-after')).toBe('1');
+    expect(r2.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(JSON.parse(r2.body.value)).toMatchObject({
+      error: { code: 'RATE_LIMIT_EXCEEDED' },
+    });
+    expect(proxyMock).toHaveBeenCalledTimes(1);
+
+    // Liveness endpoint is never throttled even if peer is already exhausted
+    const rHealth = makeRes();
+    handler(makeReq('203.0.113.5', '/__nexuslb/health'), rHealth.res);
+    await vi.waitFor(() => {
+      expect(rHealth.statusCode.value).toBe(200);
+    });
   });
 });

@@ -9,6 +9,7 @@ import { createLogger } from './logging/logger.js';
 import { createTrustedProxySet } from './proxy/header-manager.js';
 import { ProxyEngine } from './proxy/proxy-engine.js';
 import { CircuitBreakerRegistry } from './resilience/circuit-breaker.js';
+import { TokenBucketRateLimiter } from './resilience/rate-limiter.js';
 import { ProxyServer } from './server/proxy-server.js';
 import { createProxyRequestHandler } from './server/request-handler.js';
 import { ShutdownHandler } from './server/shutdown-handler.js';
@@ -62,6 +63,11 @@ async function bootstrap(): Promise<void> {
     logger,
   });
 
+  const rateLimiter = new TokenBucketRateLimiter({
+    config: config.rateLimit,
+    sweepIntervalMs: Math.min(config.rateLimit.clientTtlMs, 60_000),
+  });
+
   const loadBalancer = new LoadBalancer({
     registry,
     config: config.loadBalancer,
@@ -81,6 +87,8 @@ async function bootstrap(): Promise<void> {
     proxyEngine,
     selectBackend: (req, excludeIds) => loadBalancer.selectBackend(req, excludeIds),
     circuitBreakers,
+    rateLimiter,
+    trustedProxies,
     isDraining: () => serverRef?.isDraining() ?? false,
     maxBodyBytes: config.server.maxBodyBytes,
   });
@@ -134,6 +142,13 @@ async function bootstrap(): Promise<void> {
         },
       });
     }
+
+    shutdownHandler.register({
+      name: 'rate-limiter',
+      run: () => {
+        rateLimiter.stop();
+      },
+    });
 
     shutdownHandler.register({
       name: 'proxy-http-server',

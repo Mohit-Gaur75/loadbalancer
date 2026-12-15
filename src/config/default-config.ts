@@ -49,4 +49,13 @@ export const DEFAULT_CONFIG: NexusConfig = {
     halfOpenMaxProbes: 2,
     failureStatusCodes: [502, 503, 504],
   },
+  rateLimit: {
+    enabled: true,
+    requestsPerSecond: 100,
+    burstCapacity: 200,
+    globalRequestsPerSecond: 1_000,
+    globalBurstCapacity: 2_000,
+    maxTrackedClients: 10_000,
+    clientTtlMs: 300_000,
+  },
 };

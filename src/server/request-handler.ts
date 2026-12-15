@@ -7,13 +7,16 @@ import type {
 
 import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
+import { resolveClientIp } from '../proxy/header-manager.js';
 import type { ProxyDispatchResult, ProxyEngine } from '../proxy/proxy-engine.js';
 import type { CircuitBreakerRegistry } from '../resilience/circuit-breaker.js';
+import type { TokenBucketRateLimiter } from '../resilience/rate-limiter.js';
 import type { ParsedRequestDetails, QueryParams } from '../types/request.types.js';
 import {
   BadRequestError,
   NexusError,
   PayloadTooLargeError,
+  RateLimitError,
   ServiceUnavailableError,
 } from '../utils/errors.js';
 import { resolveRequestId } from '../utils/request-id.js';
@@ -29,6 +32,7 @@ const SENSITIVE_ECHO_HEADERS = new Set([
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const CONTENT_LENGTH_PATTERN = /^\d+$/;
+const EMPTY_TRUSTED_PROXIES: ReadonlySet<string> = new Set();
 
 export interface RequestHandlerOptions {
   readonly logger: AppLogger;
@@ -388,6 +392,8 @@ export interface ProxyRequestHandlerOptions {
     excludeIds?: ReadonlySet<string>,
   ) => Backend | undefined;
   readonly circuitBreakers?: CircuitBreakerRegistry;
+  readonly rateLimiter?: TokenBucketRateLimiter;
+  readonly trustedProxies?: ReadonlySet<string>;
   readonly isDraining?: () => boolean;
   readonly maxBodyBytes?: number;
   readonly livenessPath?: string;
@@ -468,6 +474,29 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
           options.isDraining?.() === true,
         );
         return;
+      }
+
+      if (options.rateLimiter !== undefined && options.rateLimiter.isEnabled()) {
+        const clientIp = resolveClientIp(
+          req.socket.remoteAddress,
+          req.headers['x-forwarded-for'],
+          options.trustedProxies ?? EMPTY_TRUSTED_PROXIES,
+        );
+        const decision = options.rateLimiter.consume(clientIp);
+        res.setHeader('X-RateLimit-Limit', String(decision.limit));
+        res.setHeader('X-RateLimit-Remaining', String(decision.remaining));
+        res.setHeader('X-RateLimit-Reset', String(decision.resetEpochSeconds));
+
+        if (!decision.allowed) {
+          res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+          throw new RateLimitError({
+            scope: decision.scope,
+            limit: decision.limit,
+            remaining: decision.remaining,
+            resetEpochSeconds: decision.resetEpochSeconds,
+            retryAfterSeconds: decision.retryAfterSeconds,
+          });
+        }
       }
 
       const circuitBreakers = options.circuitBreakers;

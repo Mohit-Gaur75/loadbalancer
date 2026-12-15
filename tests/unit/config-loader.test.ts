@@ -270,4 +270,48 @@ circuitBreaker:
     );
     expect(() => loadConfig({ filePath: badProbes, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates rateLimit configuration and rejects invalid rates or limits', () => {
+    const validRateLimit = createTempConfigFile(
+      'ratelimit.yaml',
+      `
+rateLimit:
+  enabled: false
+  requestsPerSecond: 25.5
+  burstCapacity: 50
+  globalRequestsPerSecond: 500
+  globalBurstCapacity: 1000
+  maxTrackedClients: 2000
+  clientTtlMs: 120000
+`,
+    );
+    const config = loadConfig({ filePath: validRateLimit, env: {} });
+    expect(config.rateLimit).toEqual({
+      enabled: false,
+      requestsPerSecond: 25.5,
+      burstCapacity: 50,
+      globalRequestsPerSecond: 500,
+      globalBurstCapacity: 1000,
+      maxTrackedClients: 2000,
+      clientTtlMs: 120_000,
+    });
+
+    const badRps = createTempConfigFile(
+      'bad-rps.yaml',
+      `
+rateLimit:
+  requestsPerSecond: 0
+`,
+    );
+    expect(() => loadConfig({ filePath: badRps, env: {} })).toThrow(ConfigError);
+
+    const badClients = createTempConfigFile(
+      'bad-clients.yaml',
+      `
+rateLimit:
+  maxTrackedClients: 0
+`,
+    );
+    expect(() => loadConfig({ filePath: badClients, env: {} })).toThrow(ConfigError);
+  });
 });
