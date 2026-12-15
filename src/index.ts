@@ -8,6 +8,7 @@ import { LoadBalancer } from './load-balancer/load-balancer.js';
 import { createLogger } from './logging/logger.js';
 import { createTrustedProxySet } from './proxy/header-manager.js';
 import { ProxyEngine } from './proxy/proxy-engine.js';
+import { CircuitBreakerRegistry } from './resilience/circuit-breaker.js';
 import { ProxyServer } from './server/proxy-server.js';
 import { createProxyRequestHandler } from './server/request-handler.js';
 import { ShutdownHandler } from './server/shutdown-handler.js';
@@ -55,10 +56,17 @@ async function bootstrap(): Promise<void> {
   });
 
   const trustedProxies = createTrustedProxySet(config.security.trustedProxies);
+  const circuitBreakers = new CircuitBreakerRegistry({
+    registry,
+    config: config.circuitBreaker,
+    logger,
+  });
+
   const loadBalancer = new LoadBalancer({
     registry,
     config: config.loadBalancer,
     trustedProxies,
+    isBackendAvailable: (backend) => circuitBreakers.isAvailable(backend.id),
   });
 
   const proxyEngine = new ProxyEngine({
@@ -71,7 +79,8 @@ async function bootstrap(): Promise<void> {
   const requestListener = createProxyRequestHandler({
     logger,
     proxyEngine,
-    selectBackend: (req) => loadBalancer.selectBackend(req),
+    selectBackend: (req, excludeIds) => loadBalancer.selectBackend(req, excludeIds),
+    circuitBreakers,
     isDraining: () => serverRef?.isDraining() ?? false,
     maxBodyBytes: config.server.maxBodyBytes,
   });

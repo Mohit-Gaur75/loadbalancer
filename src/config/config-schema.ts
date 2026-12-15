@@ -160,6 +160,36 @@ const healthCheckConfigSchema = z
   })
   .strict();
 
+const circuitBreakerConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.circuitBreaker.enabled),
+    failureThreshold: z
+      .number()
+      .int('circuitBreaker.failureThreshold must be an integer')
+      .min(1, 'circuitBreaker.failureThreshold must be >= 1')
+      .default(DEFAULT_CONFIG.circuitBreaker.failureThreshold),
+    recoveryTimeoutMs: z
+      .number()
+      .int('circuitBreaker.recoveryTimeoutMs must be an integer')
+      .positive('circuitBreaker.recoveryTimeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.circuitBreaker.recoveryTimeoutMs),
+    halfOpenMaxProbes: z
+      .number()
+      .int('circuitBreaker.halfOpenMaxProbes must be an integer')
+      .min(1, 'circuitBreaker.halfOpenMaxProbes must be >= 1')
+      .default(DEFAULT_CONFIG.circuitBreaker.halfOpenMaxProbes),
+    failureStatusCodes: z
+      .array(
+        z
+          .number()
+          .int('circuitBreaker.failureStatusCodes entries must be integers')
+          .min(500, 'circuitBreaker.failureStatusCodes entries must be >= 500')
+          .max(599, 'circuitBreaker.failureStatusCodes entries must be <= 599'),
+      )
+      .default([...DEFAULT_CONFIG.circuitBreaker.failureStatusCodes]),
+  })
+  .strict();
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -200,5 +230,9 @@ export const nexusConfigSchema = z
       trustedProxies: [...DEFAULT_CONFIG.security.trustedProxies],
     }),
     healthCheck: healthCheckConfigSchema.default(DEFAULT_CONFIG.healthCheck),
+    circuitBreaker: circuitBreakerConfigSchema.default({
+      ...DEFAULT_CONFIG.circuitBreaker,
+      failureStatusCodes: [...DEFAULT_CONFIG.circuitBreaker.failureStatusCodes],
+    }),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

@@ -26,11 +26,13 @@ export interface ProxyDispatchOptions {
   readonly timeoutMs?: number;
 }
 
+export type ProxyDispatchOutcome = 'completed' | 'client_aborted' | 'upstream_error';
+
 export interface ProxyDispatchResult {
   readonly backendId: string;
   readonly statusCode: number;
   readonly durationMs: number;
-  readonly outcome: 'completed' | 'client_aborted' | 'upstream_error';
+  readonly outcome: ProxyDispatchOutcome;
 }
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;

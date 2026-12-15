@@ -50,3 +50,10 @@ healthCheck:
   timeoutMs: 2000
   unhealthyThreshold: 3
   healthyThreshold: 2
+
+circuitBreaker:
+  enabled: true
+  failureThreshold: 5
+  recoveryTimeoutMs: 15000
+  halfOpenMaxProbes: 2
+  failureStatusCodes: [502, 503, 504]

@@ -42,4 +42,11 @@ export const DEFAULT_CONFIG: NexusConfig = {
     unhealthyThreshold: 3,
     healthyThreshold: 2,
   },
+  circuitBreaker: {
+    enabled: true,
+    failureThreshold: 5,
+    recoveryTimeoutMs: 15_000,
+    halfOpenMaxProbes: 2,
+    failureStatusCodes: [502, 503, 504],
+  },
 };

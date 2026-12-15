@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { describe, expect, it, vi } from 'vitest';
 
+import type { Backend } from '../../src/backend/backend.js';
+import { BackendRegistry } from '../../src/backend/backend-registry.js';
+import { createLogger } from '../../src/logging/logger.js';
+import type { ProxyEngine } from '../../src/proxy/proxy-engine.js';
+import { CircuitBreakerRegistry } from '../../src/resilience/circuit-breaker.js';
 import {
+  createProxyRequestHandler,
   parseContentLengthHeader,
   parseRequestTarget,
   sanitizeHeadersForEcho,
@@ -66,5 +73,93 @@ describe('sanitizeHeadersForEcho', () => {
       'x-api-key': '[REDACTED]',
       'x-custom': 'ok',
     });
+  });
+});
+
+describe('createProxyRequestHandler with circuitBreakers', () => {
+  it('excludes backends whose HALF_OPEN probe slot is stolen before tryAcquire and records outcomes', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const registry = new BackendRegistry([
+      { id: 'b1', url: 'http://127.0.0.1:3001', weight: 1 },
+      { id: 'b2', url: 'http://127.0.0.1:3002', weight: 1 },
+    ]);
+
+    let nowMs = 1_000;
+    const circuitBreakers = new CircuitBreakerRegistry({
+      registry,
+      config: {
+        enabled: true,
+        failureThreshold: 1,
+        recoveryTimeoutMs: 5_000,
+        halfOpenMaxProbes: 1,
+        failureStatusCodes: [502, 503, 504],
+      },
+      clock: { now: () => nowMs },
+      logger,
+    });
+
+    // Trip b1 OPEN, advance past cooldown to HALF_OPEN, and occupy its single probe slot
+    circuitBreakers.recordFailure('b1');
+    nowMs += 5_000;
+    const stolen = circuitBreakers.tryAcquire('b1');
+    expect(stolen.acquired).toBe(true);
+
+    const b1 = registry.getOrThrow('b1');
+    const b2 = registry.getOrThrow('b2');
+
+    // Simulate a race where selectBackend picks b1 first (before excludeIds) then b2 once b1 is excluded
+    const selectBackend = vi.fn(
+      (_req: IncomingMessage, excludeIds?: ReadonlySet<string>): Backend | undefined => {
+        if (excludeIds?.has('b1')) {
+          return b2;
+        }
+        return b1;
+      },
+    );
+
+    const proxyMock = vi.fn().mockResolvedValue({
+      backendId: 'b2',
+      statusCode: 503,
+      durationMs: 5,
+      outcome: 'completed',
+    });
+    const proxyEngine = {
+      proxy: proxyMock,
+    } as unknown as ProxyEngine;
+
+    const handler = createProxyRequestHandler({
+      logger,
+      proxyEngine,
+      selectBackend,
+      circuitBreakers,
+    });
+
+    const req = {
+      method: 'GET',
+      url: '/orders',
+      httpVersionMajor: 1,
+      httpVersionMinor: 1,
+      headers: { host: 'localhost:8080' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as IncomingMessage;
+
+    const res = {
+      setHeader: vi.fn(),
+      writeHead: vi.fn(),
+      end: vi.fn(),
+      writableEnded: false,
+      destroyed: false,
+    } as unknown as ServerResponse;
+
+    handler(req, res);
+    await vi.waitFor(() => {
+      expect(proxyMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Re-selected b2 after b1 had no available probe slot, and 503 tripped b2 OPEN
+    expect(selectBackend).toHaveBeenCalledTimes(2);
+    expect(circuitBreakers.isAvailable('b2')).toBe(false);
+
+    circuitBreakers.dispose();
   });
 });

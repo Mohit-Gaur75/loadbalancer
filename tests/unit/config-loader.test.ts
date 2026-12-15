@@ -230,4 +230,44 @@ healthCheck:
     );
     expect(() => loadConfig({ filePath: badThreshold, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates circuitBreaker configuration and rejects invalid thresholds or status codes', () => {
+    const validCb = createTempConfigFile(
+      'cb.yaml',
+      `
+circuitBreaker:
+  enabled: false
+  failureThreshold: 7
+  recoveryTimeoutMs: 25000
+  halfOpenMaxProbes: 3
+  failureStatusCodes: [500, 502, 503]
+`,
+    );
+    const config = loadConfig({ filePath: validCb, env: {} });
+    expect(config.circuitBreaker).toEqual({
+      enabled: false,
+      failureThreshold: 7,
+      recoveryTimeoutMs: 25_000,
+      halfOpenMaxProbes: 3,
+      failureStatusCodes: [500, 502, 503],
+    });
+
+    const badStatus = createTempConfigFile(
+      'bad-cb-status.yaml',
+      `
+circuitBreaker:
+  failureStatusCodes: [404]
+`,
+    );
+    expect(() => loadConfig({ filePath: badStatus, env: {} })).toThrow(ConfigError);
+
+    const badProbes = createTempConfigFile(
+      'bad-cb-probes.yaml',
+      `
+circuitBreaker:
+  halfOpenMaxProbes: 0
+`,
+    );
+    expect(() => loadConfig({ filePath: badProbes, env: {} })).toThrow(ConfigError);
+  });
 });

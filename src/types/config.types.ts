@@ -57,6 +57,14 @@ export interface HealthCheckConfig {
   readonly healthyThreshold: number;
 }
 
+export interface CircuitBreakerConfig {
+  readonly enabled: boolean;
+  readonly failureThreshold: number;
+  readonly recoveryTimeoutMs: number;
+  readonly halfOpenMaxProbes: number;
+  readonly failureStatusCodes: readonly number[];
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -65,4 +73,5 @@ export interface NexusConfig {
   readonly routing: RoutingConfig;
   readonly security: SecurityConfig;
   readonly healthCheck: HealthCheckConfig;
+  readonly circuitBreaker: CircuitBreakerConfig;
 }

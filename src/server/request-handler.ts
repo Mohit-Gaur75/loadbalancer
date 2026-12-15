@@ -7,7 +7,8 @@ import type {
 
 import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
-import type { ProxyEngine } from '../proxy/proxy-engine.js';
+import type { ProxyDispatchResult, ProxyEngine } from '../proxy/proxy-engine.js';
+import type { CircuitBreakerRegistry } from '../resilience/circuit-breaker.js';
 import type { ParsedRequestDetails, QueryParams } from '../types/request.types.js';
 import {
   BadRequestError,
@@ -382,7 +383,11 @@ export function createBasicRequestHandler(options: RequestHandlerOptions): Reque
 export interface ProxyRequestHandlerOptions {
   readonly logger: AppLogger;
   readonly proxyEngine: ProxyEngine;
-  readonly selectBackend: (req: IncomingMessage) => Backend | undefined;
+  readonly selectBackend: (
+    req: IncomingMessage,
+    excludeIds?: ReadonlySet<string>,
+  ) => Backend | undefined;
+  readonly circuitBreakers?: CircuitBreakerRegistry;
   readonly isDraining?: () => boolean;
   readonly maxBodyBytes?: number;
   readonly livenessPath?: string;
@@ -465,18 +470,59 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
         return;
       }
 
-      const backend = selectBackend(req);
-      if (backend === undefined) {
-        throw new ServiceUnavailableError('No healthy backend servers available');
+      const circuitBreakers = options.circuitBreakers;
+      const excludeIds = new Set<string>();
+      let selected: { backend: Backend; epoch: number } | null = null;
+
+      while (selected === null) {
+        const candidate = selectBackend(req, excludeIds.size > 0 ? excludeIds : undefined);
+        if (candidate === undefined) {
+          throw new ServiceUnavailableError('No healthy backend servers available');
+        }
+
+        if (circuitBreakers === undefined) {
+          selected = { backend: candidate, epoch: 0 };
+        } else {
+          const acquire = circuitBreakers.tryAcquire(candidate.id);
+          if (acquire.acquired) {
+            selected = { backend: candidate, epoch: acquire.epoch };
+          } else {
+            if (excludeIds.has(candidate.id)) {
+              throw new ServiceUnavailableError('No healthy backend servers available');
+            }
+            excludeIds.add(candidate.id);
+          }
+        }
       }
 
-      await proxyEngine.proxy({
-        req,
-        res,
-        backend,
-        requestId,
-        closeConnection: options.isDraining?.() === true,
-      });
+      const { backend, epoch: acquiredEpoch } = selected;
+
+      let dispatchResult: ProxyDispatchResult;
+      try {
+        dispatchResult = await proxyEngine.proxy({
+          req,
+          res,
+          backend,
+          requestId,
+          closeConnection: options.isDraining?.() === true,
+        });
+      } catch (proxyError) {
+        circuitBreakers?.releaseAbort(backend.id, acquiredEpoch);
+        throw proxyError;
+      }
+
+      if (circuitBreakers !== undefined) {
+        if (dispatchResult.outcome === 'client_aborted') {
+          circuitBreakers.releaseAbort(backend.id, acquiredEpoch);
+        } else if (
+          dispatchResult.outcome === 'upstream_error' ||
+          circuitBreakers.isFailureStatusCode(dispatchResult.statusCode)
+        ) {
+          circuitBreakers.recordFailure(backend.id, acquiredEpoch);
+        } else {
+          circuitBreakers.recordSuccess(backend.id, acquiredEpoch);
+        }
+      }
     } catch (error) {
       if (error instanceof NexusError) {
         reqLogger.warn(

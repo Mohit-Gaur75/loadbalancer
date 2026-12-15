@@ -91,3 +91,15 @@ export class GatewayTimeoutError extends NexusError {
     super(message, 'GATEWAY_TIMEOUT', 504, cause);
   }
 }
+
+/**
+ * Raised when an upstream backend's circuit breaker is OPEN and rejecting requests.
+ */
+export class CircuitOpenError extends NexusError {
+  public readonly backendId: string;
+
+  public constructor(backendId: string, message = 'Upstream circuit breaker is open') {
+    super(message, 'CIRCUIT_OPEN', 503);
+    this.backendId = backendId;
+  }
+}
