@@ -314,4 +314,40 @@ rateLimit:
     );
     expect(() => loadConfig({ filePath: badClients, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates retry configuration, normalizes methods, and rejects invalid delay bounds', () => {
+    const validRetry = createTempConfigFile(
+      'retry.yaml',
+      `
+retry:
+  enabled: true
+  maxRetries: 3
+  baseDelayMs: 25
+  maxDelayMs: 250
+  jitter: false
+  retryableMethods: [get, head]
+  retryableStatusCodes: [502, 503]
+`,
+    );
+    const config = loadConfig({ filePath: validRetry, env: {} });
+    expect(config.retry).toEqual({
+      enabled: true,
+      maxRetries: 3,
+      baseDelayMs: 25,
+      maxDelayMs: 250,
+      jitter: false,
+      retryableMethods: ['GET', 'HEAD'],
+      retryableStatusCodes: [502, 503],
+    });
+
+    const badDelayRange = createTempConfigFile(
+      'bad-retry-delay.yaml',
+      `
+retry:
+  baseDelayMs: 500
+  maxDelayMs: 100
+`,
+    );
+    expect(() => loadConfig({ filePath: badDelayRange, env: {} })).toThrow(ConfigError);
+  });
 });

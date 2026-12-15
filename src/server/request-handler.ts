@@ -7,13 +7,17 @@ import type {
 
 import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
+import { sendProxyError } from '../proxy/error-handler.js';
 import { resolveClientIp } from '../proxy/header-manager.js';
 import type { ProxyDispatchResult, ProxyEngine } from '../proxy/proxy-engine.js';
 import type { CircuitBreakerRegistry } from '../resilience/circuit-breaker.js';
 import type { TokenBucketRateLimiter } from '../resilience/rate-limiter.js';
+import type { RetryPolicy } from '../resilience/retry-policy.js';
 import type { ParsedRequestDetails, QueryParams } from '../types/request.types.js';
 import {
+  BadGatewayError,
   BadRequestError,
+  GatewayTimeoutError,
   NexusError,
   PayloadTooLargeError,
   RateLimitError,
@@ -393,11 +397,50 @@ export interface ProxyRequestHandlerOptions {
   ) => Backend | undefined;
   readonly circuitBreakers?: CircuitBreakerRegistry;
   readonly rateLimiter?: TokenBucketRateLimiter;
+  readonly retryPolicy?: RetryPolicy;
   readonly trustedProxies?: ReadonlySet<string>;
   readonly isDraining?: () => boolean;
   readonly maxBodyBytes?: number;
   readonly livenessPath?: string;
   readonly startedAtMs?: number;
+}
+
+function acquireNextBackend(
+  req: IncomingMessage,
+  selectBackend: (req: IncomingMessage, excludeIds?: ReadonlySet<string>) => Backend | undefined,
+  circuitBreakers: CircuitBreakerRegistry | undefined,
+  excludeIds: Set<string>,
+): { backend: Backend; epoch: number } | null {
+  for (;;) {
+    const candidate = selectBackend(req, excludeIds.size > 0 ? excludeIds : undefined);
+    if (candidate === undefined) {
+      return null;
+    }
+
+    if (circuitBreakers === undefined) {
+      return { backend: candidate, epoch: 0 };
+    }
+
+    const acquire = circuitBreakers.tryAcquire(candidate.id);
+    if (acquire.acquired) {
+      return { backend: candidate, epoch: acquire.epoch };
+    }
+
+    if (excludeIds.has(candidate.id)) {
+      return null;
+    }
+    excludeIds.add(candidate.id);
+  }
+}
+
+function buildErrorForRetryStatus(statusCode: number): NexusError {
+  if (statusCode === 503) {
+    return new ServiceUnavailableError('Upstream backend unavailable');
+  }
+  if (statusCode === 504) {
+    return new GatewayTimeoutError('Upstream server timed out');
+  }
+  return new BadGatewayError('Upstream server failed to respond');
 }
 
 /**
@@ -500,56 +543,141 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
       }
 
       const circuitBreakers = options.circuitBreakers;
-      const excludeIds = new Set<string>();
-      let selected: { backend: Backend; epoch: number } | null = null;
+      const retryPolicy = options.retryPolicy;
+      const canRetryMethod =
+        retryPolicy !== undefined &&
+        retryPolicy.isEnabled() &&
+        retryPolicy.isMethodRetryable(req.method);
+      const maxRetries = canRetryMethod ? retryPolicy.getMaxRetries() : 0;
 
-      while (selected === null) {
-        const candidate = selectBackend(req, excludeIds.size > 0 ? excludeIds : undefined);
-        if (candidate === undefined) {
-          throw new ServiceUnavailableError('No healthy backend servers available');
+      const excludeIds = new Set<string>();
+      let lastSuppressedError: NexusError | null = null;
+      let lastRetryStatusCode: number | null = null;
+
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        if (res.closed || res.destroyed || res.writableEnded) {
+          return;
         }
 
-        if (circuitBreakers === undefined) {
-          selected = { backend: candidate, epoch: 0 };
-        } else {
-          const acquire = circuitBreakers.tryAcquire(candidate.id);
-          if (acquire.acquired) {
-            selected = { backend: candidate, epoch: acquire.epoch };
+        const acquired = acquireNextBackend(req, selectBackend, circuitBreakers, excludeIds);
+        if (acquired === null) {
+          if (attempt === 0) {
+            throw new ServiceUnavailableError('No healthy backend servers available');
+          }
+          const fallbackError =
+            lastSuppressedError ??
+            (lastRetryStatusCode !== null
+              ? buildErrorForRetryStatus(lastRetryStatusCode)
+              : new ServiceUnavailableError('No healthy backend servers available'));
+          sendProxyError(res, fallbackError, requestId, options.isDraining?.() === true);
+          return;
+        }
+
+        const { backend, epoch: acquiredEpoch } = acquired;
+        const hasRemainingAttempts = canRetryMethod && attempt < maxRetries;
+
+        let dispatchResult: ProxyDispatchResult;
+        try {
+          dispatchResult = await proxyEngine.proxy({
+            req,
+            res,
+            backend,
+            requestId,
+            closeConnection: options.isDraining?.() === true,
+            ...(hasRemainingAttempts
+              ? {
+                  suppressErrorResponse: true,
+                  shouldRetryStatus: (statusCode: number) =>
+                    retryPolicy.isStatusRetryable(statusCode),
+                }
+              : {}),
+          });
+        } catch (proxyError) {
+          circuitBreakers?.releaseAbort(backend.id, acquiredEpoch);
+          throw proxyError;
+        }
+
+        if (circuitBreakers !== undefined) {
+          if (
+            dispatchResult.outcome === 'client_aborted' ||
+            dispatchResult.outcome === 'client_rejected'
+          ) {
+            circuitBreakers.releaseAbort(backend.id, acquiredEpoch);
+          } else if (
+            dispatchResult.outcome === 'upstream_error' ||
+            dispatchResult.outcome === 'retry_status' ||
+            circuitBreakers.isFailureStatusCode(dispatchResult.statusCode)
+          ) {
+            circuitBreakers.recordFailure(backend.id, acquiredEpoch);
           } else {
-            if (excludeIds.has(candidate.id)) {
-              throw new ServiceUnavailableError('No healthy backend servers available');
-            }
-            excludeIds.add(candidate.id);
+            circuitBreakers.recordSuccess(backend.id, acquiredEpoch);
           }
         }
-      }
 
-      const { backend, epoch: acquiredEpoch } = selected;
-
-      let dispatchResult: ProxyDispatchResult;
-      try {
-        dispatchResult = await proxyEngine.proxy({
-          req,
-          res,
-          backend,
-          requestId,
-          closeConnection: options.isDraining?.() === true,
-        });
-      } catch (proxyError) {
-        circuitBreakers?.releaseAbort(backend.id, acquiredEpoch);
-        throw proxyError;
-      }
-
-      if (circuitBreakers !== undefined) {
-        if (dispatchResult.outcome === 'client_aborted') {
-          circuitBreakers.releaseAbort(backend.id, acquiredEpoch);
-        } else if (
-          dispatchResult.outcome === 'upstream_error' ||
-          circuitBreakers.isFailureStatusCode(dispatchResult.statusCode)
+        if (
+          dispatchResult.outcome === 'completed' ||
+          dispatchResult.outcome === 'client_aborted' ||
+          dispatchResult.outcome === 'client_rejected'
         ) {
-          circuitBreakers.recordFailure(backend.id, acquiredEpoch);
+          return;
+        }
+
+        const canRetryNow =
+          hasRemainingAttempts &&
+          retryPolicy.canRetryAttempt({
+            method: req.method,
+            res,
+            bodyBytesForwarded: dispatchResult.bodyBytesForwarded,
+            attempt,
+            ...(dispatchResult.outcome === 'upstream_error'
+              ? { error: dispatchResult.mappedError }
+              : { statusCode: dispatchResult.statusCode }),
+          });
+
+        if (!canRetryNow) {
+          if (
+            hasRemainingAttempts &&
+            dispatchResult.outcome === 'upstream_error' &&
+            dispatchResult.mappedError !== undefined
+          ) {
+            sendProxyError(
+              res,
+              dispatchResult.mappedError,
+              requestId,
+              options.isDraining?.() === true,
+            );
+          }
+          return;
+        }
+
+        excludeIds.add(backend.id);
+        if (dispatchResult.outcome === 'upstream_error') {
+          lastSuppressedError =
+            dispatchResult.mappedError ?? new BadGatewayError('Upstream server failed to respond');
+          lastRetryStatusCode = null;
         } else {
-          circuitBreakers.recordSuccess(backend.id, acquiredEpoch);
+          lastSuppressedError = null;
+          lastRetryStatusCode = dispatchResult.statusCode;
+        }
+
+        const delayMs = retryPolicy.computeBackoffMs(attempt);
+        if (delayMs > 0) {
+          const sleepAbortController = new AbortController();
+          const onSleepAbort = (): void => {
+            if (!res.writableFinished) {
+              sleepAbortController.abort(new Error('Client disconnected'));
+            }
+          };
+          res.once('close', onSleepAbort);
+          let slept: boolean;
+          try {
+            slept = await retryPolicy.sleep(delayMs, sleepAbortController.signal);
+          } finally {
+            res.off('close', onSleepAbort);
+          }
+          if (!slept) {
+            return;
+          }
         }
       }
     } catch (error) {

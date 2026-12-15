@@ -19,11 +19,14 @@ export interface ForwardRequestOptions {
   readonly timeoutMs: number;
   readonly agent?: http.Agent | https.Agent;
   readonly closeConnection?: boolean;
+  readonly shouldRetryStatus?: (statusCode: number) => boolean;
+  readonly onBodyBytes?: (chunkBytes: number) => void;
 }
 
 export interface ForwardRequestResult {
   readonly statusCode: number;
-  readonly outcome: 'completed' | 'client_aborted';
+  readonly outcome: 'completed' | 'client_aborted' | 'retry_status';
+  readonly bodyBytesForwarded: number;
 }
 
 export class ClientDisconnectedError extends Error {
@@ -34,8 +37,11 @@ export class ClientDisconnectedError extends Error {
 }
 
 function isBodylessRequest(req: IncomingMessage): boolean {
+  if (req.readableEnded) {
+    return true;
+  }
   const method = (req.method ?? 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') {
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
     return false;
   }
   const contentLength = req.headers['content-length'];
@@ -69,11 +75,17 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
   return new Promise<ForwardRequestResult>((resolve, reject) => {
     let settled = false;
     let responseStarted = false;
+    let bodyBytesForwarded = 0;
 
     const proxyReq = requestFn(requestOptions);
 
     const ignoreLateError = (): void => {
       // Absorb teardown-induced errors (e.g. socket hang up after proxyReq.destroy()).
+    };
+
+    const onReqData = (chunk: Buffer): void => {
+      bodyBytesForwarded += chunk.length;
+      options.onBodyBytes?.(chunk.length);
     };
 
     const cleanup = (): void => {
@@ -84,6 +96,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
       proxyReq.once('close', () => {
         proxyReq.off('error', ignoreLateError);
       });
+      req.off('data', onReqData);
       req.off('error', onReqError);
       req.off('close', onReqClose);
       res.off('close', onResClose);
@@ -112,10 +125,16 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
 
     const onResponse = (proxyRes: IncomingMessage): void => {
       responseStarted = true;
-      const relayOptions =
-        options.closeConnection === true
-          ? { proxyRes, res, requestId, closeConnection: true }
-          : { proxyRes, res, requestId };
+      res.off('close', onResClose);
+      const relayOptions = {
+        proxyRes,
+        res,
+        requestId,
+        ...(options.closeConnection === true ? { closeConnection: true } : {}),
+        ...(options.shouldRetryStatus !== undefined
+          ? { shouldRetryStatus: options.shouldRetryStatus }
+          : {}),
+      };
 
       void relayUpstreamResponse(relayOptions).then((relayResult) => {
         if (relayResult.outcome === 'upstream_error') {
@@ -125,6 +144,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
         succeed({
           statusCode: relayResult.statusCode,
           outcome: relayResult.outcome,
+          bodyBytesForwarded,
         });
       });
     };
@@ -154,7 +174,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
         if (!proxyReq.destroyed) {
           proxyReq.destroy();
         }
-        succeed({ statusCode: res.statusCode, outcome: 'client_aborted' });
+        succeed({ statusCode: res.statusCode, outcome: 'client_aborted', bodyBytesForwarded });
       }
     };
 
@@ -172,6 +192,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
       proxyReq.end();
     } else {
       // Stream request body chunks directly with Node's built-in backpressure handling.
+      req.on('data', onReqData);
       req.pipe(proxyReq);
     }
   });

@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
 import type { RoutingConfig } from '../types/config.types.js';
+import { type NexusError, PayloadTooLargeError } from '../utils/errors.js';
 import { mapUpstreamError, sendProxyError } from './error-handler.js';
 import { buildUpstreamHeaders, rewriteRequestPath } from './header-manager.js';
 import { ClientDisconnectedError, forwardRequest } from './request-forwarder.js';
@@ -24,15 +25,22 @@ export interface ProxyDispatchOptions {
   readonly agent?: http.Agent | https.Agent;
   readonly closeConnection?: boolean;
   readonly timeoutMs?: number;
+  readonly suppressErrorResponse?: boolean;
+  readonly shouldRetryStatus?: (statusCode: number) => boolean;
 }
 
-export type ProxyDispatchOutcome = 'completed' | 'client_aborted' | 'upstream_error';
+export type ProxyDispatchOutcome =
+  'completed' | 'client_aborted' | 'upstream_error' | 'client_rejected' | 'retry_status';
 
 export interface ProxyDispatchResult {
   readonly backendId: string;
   readonly statusCode: number;
   readonly durationMs: number;
   readonly outcome: ProxyDispatchOutcome;
+  readonly bodyBytesForwarded: number;
+  readonly bodyStreamStarted: boolean;
+  readonly retryable: boolean;
+  readonly mappedError?: NexusError;
 }
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
@@ -81,6 +89,7 @@ export class ProxyEngine {
     });
 
     const timeoutMs = options.timeoutMs ?? this.defaultUpstreamTimeoutMs;
+    let bodyBytesForwarded = 0;
     backend.incrementActiveRequests();
 
     try {
@@ -92,12 +101,19 @@ export class ProxyEngine {
         upstreamPath,
         headers: upstreamHeaders,
         timeoutMs,
+        onBodyBytes: (chunkBytes: number) => {
+          bodyBytesForwarded += chunkBytes;
+        },
         ...(options.agent !== undefined ? { agent: options.agent } : {}),
         ...(options.closeConnection === true ? { closeConnection: true } : {}),
+        ...(options.shouldRetryStatus !== undefined
+          ? { shouldRetryStatus: options.shouldRetryStatus }
+          : {}),
       };
 
       const result = await forwardRequest(forwardOptions);
       const durationMs = Number((Number(process.hrtime.bigint() - startNs) / 1_000_000).toFixed(3));
+      const bodyStreamStarted = result.bodyBytesForwarded > 0;
 
       if (result.outcome === 'client_aborted') {
         this.logger.debug(
@@ -109,6 +125,33 @@ export class ProxyEngine {
           statusCode: result.statusCode,
           durationMs,
           outcome: 'client_aborted',
+          bodyBytesForwarded: result.bodyBytesForwarded,
+          bodyStreamStarted,
+          retryable: false,
+        };
+      }
+
+      if (result.outcome === 'retry_status') {
+        backend.recordFailure(durationMs);
+        this.logger.warn(
+          {
+            requestId,
+            backendId: backend.id,
+            method: req.method ?? 'GET',
+            upstreamPath,
+            statusCode: result.statusCode,
+            durationMs,
+          },
+          'Upstream returned retryable status code; suppressing response for retry',
+        );
+        return {
+          backendId: backend.id,
+          statusCode: result.statusCode,
+          durationMs,
+          outcome: 'retry_status',
+          bodyBytesForwarded: result.bodyBytesForwarded,
+          bodyStreamStarted,
+          retryable: !bodyStreamStarted,
         };
       }
 
@@ -135,9 +178,13 @@ export class ProxyEngine {
         statusCode: result.statusCode,
         durationMs,
         outcome: 'completed',
+        bodyBytesForwarded: result.bodyBytesForwarded,
+        bodyStreamStarted,
+        retryable: false,
       };
     } catch (error) {
       const durationMs = Number((Number(process.hrtime.bigint() - startNs) / 1_000_000).toFixed(3));
+      const bodyStreamStarted = bodyBytesForwarded > 0;
 
       if (error instanceof ClientDisconnectedError) {
         this.logger.debug(
@@ -149,11 +196,69 @@ export class ProxyEngine {
           statusCode: res.statusCode,
           durationMs,
           outcome: 'client_aborted',
+          bodyBytesForwarded,
+          bodyStreamStarted,
+          retryable: false,
+        };
+      }
+
+      if (error instanceof PayloadTooLargeError) {
+        const errorSent = sendProxyError(res, error, requestId, true);
+        this.logger.warn(
+          {
+            requestId,
+            backendId: backend.id,
+            errorCode: error.code,
+            statusCode: error.statusCode,
+            headersAlreadySent: !errorSent,
+            durationMs,
+          },
+          'Request payload exceeded streaming limit during proxy forwarding',
+        );
+        return {
+          backendId: backend.id,
+          statusCode: errorSent ? error.statusCode : res.statusCode,
+          durationMs,
+          outcome: 'client_rejected',
+          bodyBytesForwarded,
+          bodyStreamStarted,
+          retryable: false,
+          mappedError: error,
         };
       }
 
       backend.recordFailure(durationMs);
       const mapped = mapUpstreamError(error);
+      const canSuppress =
+        options.suppressErrorResponse === true &&
+        !res.headersSent &&
+        !res.writableEnded &&
+        !res.destroyed;
+
+      if (canSuppress) {
+        this.logger.warn(
+          {
+            requestId,
+            backendId: backend.id,
+            errorCode: mapped.code,
+            statusCode: mapped.statusCode,
+            durationMs,
+            errMessage: error instanceof Error ? error.message : String(error),
+          },
+          'Proxied attempt failed; error response suppressed for retry evaluation',
+        );
+        return {
+          backendId: backend.id,
+          statusCode: mapped.statusCode,
+          durationMs,
+          outcome: 'upstream_error',
+          bodyBytesForwarded,
+          bodyStreamStarted,
+          retryable: !bodyStreamStarted,
+          mappedError: mapped,
+        };
+      }
+
       const errorSent = sendProxyError(res, mapped, requestId, options.closeConnection === true);
 
       this.logger.warn(
@@ -174,6 +279,10 @@ export class ProxyEngine {
         statusCode: errorSent ? mapped.statusCode : res.statusCode,
         durationMs,
         outcome: 'upstream_error',
+        bodyBytesForwarded,
+        bodyStreamStarted,
+        retryable: false,
+        mappedError: mapped,
       };
     } finally {
       backend.decrementActiveRequests();

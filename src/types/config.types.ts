@@ -75,6 +75,16 @@ export interface RateLimitConfig {
   readonly clientTtlMs: number;
 }
 
+export interface RetryConfig {
+  readonly enabled: boolean;
+  readonly maxRetries: number;
+  readonly baseDelayMs: number;
+  readonly maxDelayMs: number;
+  readonly jitter: boolean;
+  readonly retryableMethods: readonly string[];
+  readonly retryableStatusCodes: readonly number[];
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -85,4 +95,5 @@ export interface NexusConfig {
   readonly healthCheck: HealthCheckConfig;
   readonly circuitBreaker: CircuitBreakerConfig;
   readonly rateLimit: RateLimitConfig;
+  readonly retry: RetryConfig;
 }

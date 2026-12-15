@@ -222,6 +222,50 @@ const rateLimitConfigSchema = z
   })
   .strict();
 
+const retryConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.retry.enabled),
+    maxRetries: z
+      .number()
+      .int('retry.maxRetries must be an integer')
+      .min(0, 'retry.maxRetries must be >= 0')
+      .default(DEFAULT_CONFIG.retry.maxRetries),
+    baseDelayMs: z
+      .number()
+      .int('retry.baseDelayMs must be an integer')
+      .min(0, 'retry.baseDelayMs must be >= 0')
+      .default(DEFAULT_CONFIG.retry.baseDelayMs),
+    maxDelayMs: z
+      .number()
+      .int('retry.maxDelayMs must be an integer')
+      .min(0, 'retry.maxDelayMs must be >= 0')
+      .default(DEFAULT_CONFIG.retry.maxDelayMs),
+    jitter: z.boolean().default(DEFAULT_CONFIG.retry.jitter),
+    retryableMethods: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1, 'retry.retryableMethods entries cannot be empty')
+          .transform((method) => method.toUpperCase()),
+      )
+      .default([...DEFAULT_CONFIG.retry.retryableMethods]),
+    retryableStatusCodes: z
+      .array(
+        z
+          .number()
+          .int('retry.retryableStatusCodes entries must be integers')
+          .min(400, 'retry.retryableStatusCodes entries must be >= 400')
+          .max(599, 'retry.retryableStatusCodes entries must be <= 599'),
+      )
+      .default([...DEFAULT_CONFIG.retry.retryableStatusCodes]),
+  })
+  .strict()
+  .refine((retry) => retry.maxDelayMs >= retry.baseDelayMs, {
+    message: 'retry.maxDelayMs must be >= retry.baseDelayMs',
+    path: ['maxDelayMs'],
+  });
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -267,5 +311,10 @@ export const nexusConfigSchema = z
       failureStatusCodes: [...DEFAULT_CONFIG.circuitBreaker.failureStatusCodes],
     }),
     rateLimit: rateLimitConfigSchema.default(DEFAULT_CONFIG.rateLimit),
+    retry: retryConfigSchema.default({
+      ...DEFAULT_CONFIG.retry,
+      retryableMethods: [...DEFAULT_CONFIG.retry.retryableMethods],
+      retryableStatusCodes: [...DEFAULT_CONFIG.retry.retryableStatusCodes],
+    }),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

@@ -8,11 +8,12 @@ export interface RelayResponseOptions {
   readonly res: ServerResponse;
   readonly requestId: string;
   readonly closeConnection?: boolean;
+  readonly shouldRetryStatus?: (statusCode: number) => boolean;
 }
 
 export interface RelayResponseResult {
   readonly statusCode: number;
-  readonly outcome: 'completed' | 'client_aborted' | 'upstream_error';
+  readonly outcome: 'completed' | 'client_aborted' | 'upstream_error' | 'retry_status';
   readonly error?: Error;
 }
 
@@ -23,8 +24,17 @@ export interface RelayResponseResult {
 export async function relayUpstreamResponse(
   options: RelayResponseOptions,
 ): Promise<RelayResponseResult> {
-  const { proxyRes, res, requestId } = options;
+  const { proxyRes, res, requestId, shouldRetryStatus } = options;
   const statusCode = proxyRes.statusCode ?? 502;
+
+  if (shouldRetryStatus?.(statusCode) === true) {
+    proxyRes.on('error', () => {
+      // Ignore drain errors while discarding a retryable upstream response.
+    });
+    proxyRes.resume();
+    return { statusCode, outcome: 'retry_status' };
+  }
+
   const headers = buildDownstreamHeaders(proxyRes.headers, requestId);
 
   if (options.closeConnection === true) {

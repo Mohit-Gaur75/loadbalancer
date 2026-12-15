@@ -8,13 +8,14 @@ import { createTrustedProxySet } from '../../src/proxy/header-manager.js';
 import type { ProxyEngine } from '../../src/proxy/proxy-engine.js';
 import { CircuitBreakerRegistry } from '../../src/resilience/circuit-breaker.js';
 import { TokenBucketRateLimiter } from '../../src/resilience/rate-limiter.js';
+import { RetryPolicy } from '../../src/resilience/retry-policy.js';
 import {
   createProxyRequestHandler,
   parseContentLengthHeader,
   parseRequestTarget,
   sanitizeHeadersForEcho,
 } from '../../src/server/request-handler.js';
-import { BadRequestError } from '../../src/utils/errors.js';
+import { BadGatewayError, BadRequestError } from '../../src/utils/errors.js';
 
 describe('parseRequestTarget', () => {
   it('parses paths and single/multi-value query parameters', () => {
@@ -149,6 +150,8 @@ describe('createProxyRequestHandler with circuitBreakers', () => {
       setHeader: vi.fn(),
       writeHead: vi.fn(),
       end: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
       writableEnded: false,
       destroyed: false,
     } as unknown as ServerResponse;
@@ -239,6 +242,8 @@ describe('createProxyRequestHandler with rateLimiter', () => {
             body.value = chunk;
           }
         }),
+        once: vi.fn(),
+        off: vi.fn(),
         writableEnded: false,
         destroyed: false,
       } as unknown as ServerResponse;
@@ -273,5 +278,79 @@ describe('createProxyRequestHandler with rateLimiter', () => {
     await vi.waitFor(() => {
       expect(rHealth.statusCode.value).toBe(200);
     });
+  });
+});
+
+describe('createProxyRequestHandler with retryPolicy', () => {
+  it('sends suppressed upstream error when no remaining distinct backends exist on retry', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const registry = new BackendRegistry([{ id: 'b1', url: 'http://127.0.0.1:3001', weight: 1 }]);
+    const b1 = registry.getOrThrow('b1');
+    const retryPolicy = new RetryPolicy({
+      config: {
+        enabled: true,
+        maxRetries: 2,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        jitter: false,
+        retryableMethods: ['GET'],
+        retryableStatusCodes: [502, 503, 504],
+      },
+    });
+
+    const proxyMock = vi.fn().mockResolvedValue({
+      backendId: 'b1',
+      statusCode: 502,
+      durationMs: 2,
+      outcome: 'upstream_error',
+      bodyBytesForwarded: 0,
+      bodyStreamStarted: false,
+      retryable: true,
+      mappedError: new BadGatewayError('Upstream failed'),
+    });
+    const proxyEngine = { proxy: proxyMock } as unknown as ProxyEngine;
+
+    const handler = createProxyRequestHandler({
+      logger,
+      proxyEngine,
+      selectBackend: (_req, excludeIds) => (excludeIds?.has('b1') ? undefined : b1),
+      retryPolicy,
+    });
+
+    let status = 0;
+    let body = '';
+    const req = {
+      method: 'GET',
+      url: '/orders',
+      httpVersionMajor: 1,
+      httpVersionMinor: 1,
+      headers: { host: 'localhost:8080' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as IncomingMessage;
+
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      setHeader: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
+      writeHead: vi.fn((code: number) => {
+        status = code;
+      }),
+      end: vi.fn((chunk?: string) => {
+        if (typeof chunk === 'string') {
+          body = chunk;
+        }
+      }),
+    } as unknown as ServerResponse;
+
+    handler(req, res);
+    await vi.waitFor(() => {
+      expect(status).toBe(502);
+    });
+
+    expect(proxyMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(body)).toMatchObject({ error: { code: 'BAD_GATEWAY' } });
   });
 });

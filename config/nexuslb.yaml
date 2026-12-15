@@ -66,3 +66,12 @@ rateLimit:
   globalBurstCapacity: 2000
   maxTrackedClients: 10000
   clientTtlMs: 300000
+
+retry:
+  enabled: true
+  maxRetries: 2
+  baseDelayMs: 50
+  maxDelayMs: 500
+  jitter: true
+  retryableMethods: [GET, HEAD, OPTIONS]
+  retryableStatusCodes: [502, 503, 504]

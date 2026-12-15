@@ -58,4 +58,13 @@ export const DEFAULT_CONFIG: NexusConfig = {
     maxTrackedClients: 10_000,
     clientTtlMs: 300_000,
   },
+  retry: {
+    enabled: true,
+    maxRetries: 2,
+    baseDelayMs: 50,
+    maxDelayMs: 500,
+    jitter: true,
+    retryableMethods: ['GET', 'HEAD', 'OPTIONS'],
+    retryableStatusCodes: [502, 503, 504],
+  },
 };
