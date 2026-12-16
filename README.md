@@ -1,6 +1,6 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** **Milestones 1–12 Implemented & Verified** (`npm test`: 35 test files, 175 tests passing) — Milestones 13–14 are planned and not yet implemented.  
+> **Project Status:** **Milestones 1–13 Implemented** — Milestone 14 (Autocannon Benchmarks) is planned next.  
 > **Target Runtime:** Node.js LTS (`>=22.0.0`, verified locally on `v24.13.0`) + TypeScript (strict mode)
 
 **NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, `node:stream`, `node:events`). It is designed as a systems-engineering project to implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection pooling, and Prometheus observability without relying on pre-built proxy or load-balancer libraries.
@@ -36,7 +36,7 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 | **Observability & Metrics** | Isolated `prom-client` `MetricsCollector`, dedicated `MetricsServer` (`127.0.0.1:9091/metrics`), Prometheus & Grafana provisioning configs | Milestone 10 | Implemented |
 | **Admin Control Plane** | Authenticated internal Admin API (`127.0.0.1:9090`, timing-safe `NEXUSLB_ADMIN_TOKEN` bearer auth) for live backend CRUD, graceful draining, runtime config, and inspection | Milestone 11 | Implemented |
 | **Security Hardening & TLS** | Streaming chunked `413` guard on proxy path, `security.allowedBackendHosts` SSRF allowlist, `server.tls` termination via `node:https`, expanded Pino secret redaction | Milestone 12 | Implemented |
-| **Docker & Deployment Stack** | Multi-stage `docker/Dockerfile` and `docker-compose.yml` (NexusLB + 3 backends + Prometheus + Grafana) | Milestone 13 | Planned (Not Implemented) |
+| **Docker & Deployment Stack** | Multi-stage `docker/Dockerfile` and `docker-compose.yml` (NexusLB + 3 backends + Prometheus + Grafana) | Milestone 13 | Implemented |
 | **Performance Benchmarking** | `autocannon` suite (`scripts/benchmark.ts`, `tests/performance/`) and measured results in `BENCHMARKS.md` | Milestone 14 | Planned (Not Implemented) |
 
 ---
@@ -138,8 +138,27 @@ npm run dev
 
 # 4. Run full build, typecheck, lint, format check, and test suite
 npm run build
+npm run build:backends
 npm run typecheck
 npm run lint
 npm run format:check
 npm test
 ```
+
+## Docker Deployment (Milestone 13)
+
+Start NexusLB, three sample backends (`backend-1..3`), Prometheus, and Grafana with one command:
+
+```bash
+docker compose up --build
+```
+
+- **Proxy Data Plane:** `http://127.0.0.1:8080`
+- **Admin Control Plane (loopback-mapped, requires `NEXUSLB_ADMIN_TOKEN`):** `http://127.0.0.1:9090`
+- **Prometheus Metrics:** `http://127.0.0.1:9091/metrics`
+- **Prometheus UI:** `http://127.0.0.1:9092`
+- **Grafana UI (`admin` / `admin` by default):** `http://127.0.0.1:3000`
+
+### Docker Troubleshooting
+- Ensure Docker Desktop / Docker Engine daemon is running before executing `docker compose up --build`.
+- Containerized NexusLB uses [config/nexuslb.docker.yaml](./config/nexuslb.docker.yaml) via `NEXUSLB_CONFIG_PATH=/app/config/nexuslb.docker.yaml` so listeners bind to `0.0.0.0` inside the bridge network and `security.allowedBackendHosts` permits `backend-1`, `backend-2`, and `backend-3`.

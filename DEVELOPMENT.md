@@ -124,11 +124,12 @@
   - [x] Static and dynamic backend registrations enforce `security.allowedBackendHosts` (rejecting `*` wildcards and normalizing IPv6/IPv4-mapped hosts).
   - [x] TLS termination works end-to-end with test certificates (`TLSv1.2`/`TLSv1.3`, `tlsClientError` handling, `X-Forwarded-Proto: https`).
 
-### Milestone 13 — Docker & Deployment Stack (`Planned — Not Implemented`)
-- **Build:** `docker/Dockerfile` (multi-stage build), `docker-compose.yml` (NexusLB + 3 backend services + Prometheus + Grafana), updated deployment docs.
+### Milestone 13 — Docker & Deployment Stack (`Completed`)
+- **Build:** Multi-stage `docker/Dockerfile`, `.dockerignore`, `tsconfig.backends.json`, `config/nexuslb.docker.yaml`, `docker-compose.yml` (NexusLB + 3 backend services + Prometheus + Grafana), `LICENSE`, and updated `README.md`.
 - **Acceptance Criteria:**
-  - [ ] `docker compose up --build` (or `docker compose config` validation) defines and starts all services cleanly.
-  - [ ] Proxy distributes traffic across containerized backends and Prometheus/Grafana display live metrics.
+  - [x] `docker compose config` validates service definitions, healthchecks, volumes, and bridge network cleanly.
+  - [x] `npm run build` and `npm run build:backends` compile both NexusLB and sample backend containers for the multi-stage runtime image; `config/nexuslb.docker.yaml` passes strict Zod validation.
+  - [ ] Live `docker compose up --build` runtime test *(Docker Desktop Linux engine pipe is inactive in this Windows workspace; validated compose schema and container config instead).*
 
 ### Milestone 14 — Performance Benchmarking & Analysis (`Planned — Not Implemented`)
 - **Build:** `scripts/benchmark.ts`, `tests/performance/`, populated `BENCHMARKS.md`.

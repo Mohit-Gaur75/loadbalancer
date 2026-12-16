@@ -1,0 +1,109 @@
+# NexusLB Docker Compose Configuration
+# Binds listeners to 0.0.0.0 inside the container network and targets service DNS names.
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  requestTimeoutMs: 30000
+  headersTimeoutMs: 10000
+  keepAliveTimeoutMs: 5000
+  maxBodyBytes: 1048576
+  shutdownTimeoutMs: 10000
+  tls:
+    enabled: false
+    certPath: ./certs/server.crt
+    keyPath: ./certs/server.key
+    minVersion: TLSv1.2
+
+logging:
+  level: info
+
+loadBalancer:
+  algorithm: weighted-round-robin
+  consistentHash:
+    keySource: ip
+    headerName: x-tenant-id
+    cookieName: nexus_session
+    virtualNodes: 150
+
+backends:
+  - id: backend-1
+    url: http://backend-1:3001
+    weight: 3
+  - id: backend-2
+    url: http://backend-2:3002
+    weight: 2
+  - id: backend-3
+    url: http://backend-3:3003
+    weight: 1
+
+routing:
+  preserveHost: false
+  pathRewrite:
+    stripPrefix: ''
+
+security:
+  trustedProxies:
+    - 127.0.0.1
+    - '::1'
+  allowedBackendHosts:
+    - backend-1
+    - backend-2
+    - backend-3
+    - localhost
+    - 127.0.0.1
+    - '::1'
+
+healthCheck:
+  enabled: true
+  path: /health
+  intervalMs: 5000
+  timeoutMs: 2000
+  unhealthyThreshold: 3
+  healthyThreshold: 2
+
+circuitBreaker:
+  enabled: true
+  failureThreshold: 5
+  recoveryTimeoutMs: 15000
+  halfOpenMaxProbes: 2
+  failureStatusCodes: [502, 503, 504]
+
+rateLimit:
+  enabled: true
+  requestsPerSecond: 100
+  burstCapacity: 200
+  globalRequestsPerSecond: 1000
+  globalBurstCapacity: 2000
+  maxTrackedClients: 10000
+  clientTtlMs: 300000
+
+retry:
+  enabled: true
+  maxRetries: 2
+  baseDelayMs: 50
+  maxDelayMs: 500
+  jitter: true
+  retryableMethods: [GET, HEAD, OPTIONS]
+  retryableStatusCodes: [502, 503, 504]
+
+connectionPool:
+  keepAlive: true
+  maxSocketsPerBackend: 100
+  maxFreeSocketsPerBackend: 20
+  idleSocketTimeoutMs: 30000
+  connectTimeoutMs: 3000
+  responseTimeoutMs: 15000
+
+metrics:
+  enabled: true
+  host: 0.0.0.0
+  port: 9091
+  path: /metrics
+
+admin:
+  enabled: true
+  host: 0.0.0.0
+  port: 9090
+  authTokenEnv: NEXUSLB_ADMIN_TOKEN
+  drainTimeoutMs: 10000
