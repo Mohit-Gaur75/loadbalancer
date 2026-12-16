@@ -131,11 +131,11 @@
   - [x] `npm run build` and `npm run build:backends` compile both NexusLB and sample backend containers for the multi-stage runtime image; `config/nexuslb.docker.yaml` passes strict Zod validation.
   - [ ] Live `docker compose up --build` runtime test *(Docker Desktop Linux engine pipe is inactive in this Windows workspace; validated compose schema and container config instead).*
 
-### Milestone 14 — Performance Benchmarking & Analysis (`Planned — Not Implemented`)
-- **Build:** `scripts/benchmark.ts`, `tests/performance/`, populated `BENCHMARKS.md`.
+### Milestone 14 — Performance Benchmarking & Analysis (`Completed`)
+- **Build:** `scripts/benchmark.ts` (`npm run benchmark`), `tests/performance/benchmark-smoke.test.ts`, and verbatim measured results + analysis in [BENCHMARKS.md](./BENCHMARKS.md).
 - **Acceptance Criteria:**
-  - [ ] Repeatable `autocannon` benchmark script covers direct vs proxy, 1 vs 3 backends, algorithms, failures, concurrency levels, and rate limiter/health check toggles.
-  - [ ] Real measured metrics are recorded verbatim in `BENCHMARKS.md` with engineering analysis.
+  - [x] Repeatable `autocannon` benchmark script covers direct vs proxy, 1 vs 3 backends, all 4 algorithms, failing backend failover, concurrency levels, and rate limiter/health check toggles.
+  - [x] Real measured metrics are recorded verbatim in `BENCHMARKS.md` with bottleneck analysis.
 
 ---
 

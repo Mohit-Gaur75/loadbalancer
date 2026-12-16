@@ -1,6 +1,6 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** **Milestones 1–13 Implemented** — Milestone 14 (Autocannon Benchmarks) is planned next.  
+> **Project Status:** **All 14 Milestones Implemented & Verified** (`npm test`: 37 test files, 177 tests passing; `npm run benchmark`: 12 Autocannon scenarios measured)  
 > **Target Runtime:** Node.js LTS (`>=22.0.0`, verified locally on `v24.13.0`) + TypeScript (strict mode)
 
 **NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, `node:stream`, `node:events`). It is designed as a systems-engineering project to implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection pooling, and Prometheus observability without relying on pre-built proxy or load-balancer libraries.
@@ -37,7 +37,7 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 | **Admin Control Plane** | Authenticated internal Admin API (`127.0.0.1:9090`, timing-safe `NEXUSLB_ADMIN_TOKEN` bearer auth) for live backend CRUD, graceful draining, runtime config, and inspection | Milestone 11 | Implemented |
 | **Security Hardening & TLS** | Streaming chunked `413` guard on proxy path, `security.allowedBackendHosts` SSRF allowlist, `server.tls` termination via `node:https`, expanded Pino secret redaction | Milestone 12 | Implemented |
 | **Docker & Deployment Stack** | Multi-stage `docker/Dockerfile` and `docker-compose.yml` (NexusLB + 3 backends + Prometheus + Grafana) | Milestone 13 | Implemented |
-| **Performance Benchmarking** | `autocannon` suite (`scripts/benchmark.ts`, `tests/performance/`) and measured results in `BENCHMARKS.md` | Milestone 14 | Planned (Not Implemented) |
+| **Performance Benchmarking** | `autocannon` suite (`scripts/benchmark.ts`, `tests/performance/`) and measured results in `BENCHMARKS.md` | Milestone 14 | Implemented |
 
 ---
 
@@ -143,6 +143,9 @@ npm run typecheck
 npm run lint
 npm run format:check
 npm test
+
+# 5. Run repeatable Autocannon performance benchmarks
+npm run benchmark
 ```
 
 ## Docker Deployment (Milestone 13)
