@@ -9,6 +9,17 @@ export const HASH_KEY_SOURCES = ['ip', 'header', 'cookie'] as const;
 
 export type HashKeySource = (typeof HASH_KEY_SOURCES)[number];
 
+export const TLS_MIN_VERSIONS = ['TLSv1.2', 'TLSv1.3'] as const;
+
+export type TlsMinVersion = (typeof TLS_MIN_VERSIONS)[number];
+
+export interface TlsConfig {
+  readonly enabled: boolean;
+  readonly certPath: string;
+  readonly keyPath: string;
+  readonly minVersion: TlsMinVersion;
+}
+
 export interface ServerConfig {
   readonly host: string;
   readonly port: number;
@@ -17,6 +28,7 @@ export interface ServerConfig {
   readonly keepAliveTimeoutMs: number;
   readonly maxBodyBytes: number;
   readonly shutdownTimeoutMs: number;
+  readonly tls: TlsConfig;
 }
 
 export interface LoggingConfig {
@@ -46,6 +58,7 @@ export interface RoutingConfig {
 
 export interface SecurityConfig {
   readonly trustedProxies: readonly string[];
+  readonly allowedBackendHosts: readonly string[];
 }
 
 export interface HealthCheckConfig {

@@ -464,4 +464,52 @@ admin:
       loadConfig({ filePath: validAdmin, env: { NEXUSLB_ADMIN_PORT: 'invalid' } }),
     ).toThrow(ConfigError);
   });
+
+  it('validates server.tls and security.allowedBackendHosts and rejects wildcard "*" or disallowed hosts', () => {
+    const validSecurity = createTempConfigFile(
+      'security-tls.yaml',
+      `
+server:
+  tls:
+    enabled: true
+    certPath: ./certs/custom.crt
+    keyPath: ./certs/custom.key
+    minVersion: TLSv1.3
+security:
+  allowedBackendHosts:
+    - localhost
+    - 127.0.0.1
+backends:
+  - id: local-1
+    url: http://localhost:3001
+`,
+    );
+    const config = loadConfig({ filePath: validSecurity, env: {} });
+    expect(config.server.tls).toEqual({
+      enabled: true,
+      certPath: './certs/custom.crt',
+      keyPath: './certs/custom.key',
+      minVersion: 'TLSv1.3',
+    });
+    expect(config.security.allowedBackendHosts).toEqual(['localhost', '127.0.0.1']);
+
+    const wildcardHost = createTempConfigFile(
+      'wildcard.yaml',
+      `
+security:
+  allowedBackendHosts: ['*']
+`,
+    );
+    expect(() => loadConfig({ filePath: wildcardHost, env: {} })).toThrow(ConfigError);
+
+    const disallowedBackend = createTempConfigFile(
+      'disallowed-backend.yaml',
+      `
+backends:
+  - id: meta
+    url: http://169.254.169.254/latest/meta-data
+`,
+    );
+    expect(() => loadConfig({ filePath: disallowedBackend, env: {} })).toThrow(ConfigError);
+  });
 });

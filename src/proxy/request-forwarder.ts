@@ -4,9 +4,11 @@ import http, {
   type ServerResponse,
 } from 'node:http';
 import https from 'node:https';
+import { Transform } from 'node:stream';
 
 import type { Backend } from '../backend/backend.js';
 import { TimeoutManager } from '../resilience/timeout-manager.js';
+import { PayloadTooLargeError } from '../utils/errors.js';
 import { relayUpstreamResponse } from './response-handler.js';
 
 export interface ForwardRequestOptions {
@@ -17,6 +19,7 @@ export interface ForwardRequestOptions {
   readonly upstreamPath: string;
   readonly headers: OutgoingHttpHeaders;
   readonly timeoutMs: number;
+  readonly maxBodyBytes?: number;
   readonly agent?: http.Agent | https.Agent;
   readonly timeoutManager?: TimeoutManager;
   readonly closeConnection?: boolean;
@@ -85,6 +88,7 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
 
     const proxyReq = requestFn(requestOptions);
     let timeoutCleanup: (() => void) | null = null;
+    let byteCounter: Transform | null = null;
 
     const ignoreLateError = (): void => {
       // Absorb teardown-induced errors (e.g. socket hang up after proxyReq.destroy()).
@@ -93,6 +97,10 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
     const onReqData = (chunk: Buffer): void => {
       bodyBytesForwarded += chunk.length;
       options.onBodyBytes?.(chunk.length);
+    };
+
+    const onByteCounterError = (error: Error): void => {
+      fail(error);
     };
 
     const cleanup = (): void => {
@@ -104,6 +112,18 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
       proxyReq.once('close', () => {
         proxyReq.off('error', ignoreLateError);
       });
+      if (byteCounter !== null) {
+        req.unpipe(byteCounter);
+        byteCounter.unpipe(proxyReq);
+        byteCounter.off('error', onByteCounterError);
+        byteCounter.on('error', ignoreLateError);
+        if (!byteCounter.destroyed) {
+          byteCounter.destroy();
+        }
+        byteCounter.once('close', () => {
+          byteCounter?.off('error', ignoreLateError);
+        });
+      }
       req.off('data', onReqData);
       req.off('error', onReqError);
       req.off('close', onReqClose);
@@ -205,6 +225,25 @@ export function forwardRequest(options: ForwardRequestOptions): Promise<ForwardR
 
     if (isBodylessRequest(req)) {
       proxyReq.end();
+    } else if (options.maxBodyBytes !== undefined) {
+      const limitBytes = options.maxBodyBytes;
+      const counter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          bodyBytesForwarded += chunk.length;
+          options.onBodyBytes?.(chunk.length);
+          if (bodyBytesForwarded > limitBytes) {
+            req.pause();
+            const payloadError = new PayloadTooLargeError(limitBytes);
+            fail(payloadError);
+            callback(payloadError);
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      byteCounter = counter;
+      counter.on('error', onByteCounterError);
+      req.pipe(counter).pipe(proxyReq);
     } else {
       // Stream request body chunks directly with Node's built-in backpressure handling.
       req.on('data', onReqData);

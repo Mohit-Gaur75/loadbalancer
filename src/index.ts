@@ -2,6 +2,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { AdminServer } from './admin/admin-server.js';
+import { parseBackendEndpoint } from './backend/backend.js';
 import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
 import { HealthMonitor } from './health/health-monitor.js';
@@ -17,6 +18,11 @@ import { RetryPolicy } from './resilience/retry-policy.js';
 import { ProxyServer } from './server/proxy-server.js';
 import { createProxyRequestHandler } from './server/request-handler.js';
 import { ShutdownHandler } from './server/shutdown-handler.js';
+import {
+  assertAllowedBackendHost,
+  createBackendHostAllowlist,
+  isBackendHostAllowed,
+} from './security/host-allowlist.js';
 
 export interface AppMetadata {
   readonly name: string;
@@ -48,6 +54,10 @@ async function bootstrap(): Promise<void> {
   const metadata = getAppMetadata();
   const config = loadConfig({ allowMissingFile: true });
   const logger = createLogger({ level: config.logging.level });
+  const backendHostAllowlist = createBackendHostAllowlist(config.security.allowedBackendHosts);
+  for (const backendConfig of config.backends) {
+    assertAllowedBackendHost(parseBackendEndpoint(backendConfig.url).host, backendHostAllowlist);
+  }
   const registry = new BackendRegistry(config.backends, {
     poolConfig: config.connectionPool,
   });
@@ -171,6 +181,7 @@ async function bootstrap(): Promise<void> {
         logger,
         startedAtMs,
         isShuttingDown: () => shutdownHandler.isShuttingDown(),
+        isBackendHostAllowed: (host) => isBackendHostAllowed(host, backendHostAllowlist),
       })
     : null;
 

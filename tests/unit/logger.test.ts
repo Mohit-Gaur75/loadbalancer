@@ -53,12 +53,29 @@ describe('createLogger', () => {
     logger.info(
       {
         authorization: 'Bearer top-secret',
+        token: 'tok-123',
+        adminToken: 'adm-456',
+        password: 'pw-789',
+        secret: 'sec-000',
+        nested: {
+          token: 'nested-tok',
+          password: 'nested-pw',
+          secret: 'nested-sec',
+          adminToken: 'nested-adm',
+        },
         req: {
           headers: {
             authorization: 'Bearer abc',
+            'proxy-authorization': 'Basic proxy-secret',
             cookie: 'session=xyz',
+            'set-cookie': 'sid=123',
             'x-api-key': 'secret-key',
             host: 'localhost:8080',
+          },
+        },
+        res: {
+          headers: {
+            'set-cookie': 'sid=456',
           },
         },
       },
@@ -67,11 +84,27 @@ describe('createLogger', () => {
 
     const [entry] = readLines();
     expect(entry?.['authorization']).toBe('[REDACTED]');
+    expect(entry?.['token']).toBe('[REDACTED]');
+    expect(entry?.['adminToken']).toBe('[REDACTED]');
+    expect(entry?.['password']).toBe('[REDACTED]');
+    expect(entry?.['secret']).toBe('[REDACTED]');
+
+    const nested = entry?.['nested'] as Record<string, unknown>;
+    expect(nested['token']).toBe('[REDACTED]');
+    expect(nested['password']).toBe('[REDACTED]');
+    expect(nested['secret']).toBe('[REDACTED]');
+    expect(nested['adminToken']).toBe('[REDACTED]');
+
     const req = entry?.['req'] as { headers: Record<string, unknown> };
     expect(req.headers['authorization']).toBe('[REDACTED]');
+    expect(req.headers['proxy-authorization']).toBe('[REDACTED]');
     expect(req.headers['cookie']).toBe('[REDACTED]');
+    expect(req.headers['set-cookie']).toBe('[REDACTED]');
     expect(req.headers['x-api-key']).toBe('[REDACTED]');
     expect(req.headers['host']).toBe('localhost:8080');
+
+    const res = entry?.['res'] as { headers: Record<string, unknown> };
+    expect(res.headers['set-cookie']).toBe('[REDACTED]');
   });
 
   it('respects configured minimum log level', () => {

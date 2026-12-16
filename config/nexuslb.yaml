@@ -10,6 +10,11 @@ server:
   keepAliveTimeoutMs: 5000
   maxBodyBytes: 1048576
   shutdownTimeoutMs: 10000
+  tls:
+    enabled: false
+    certPath: ./certs/server.crt
+    keyPath: ./certs/server.key
+    minVersion: TLSv1.2
 
 logging:
   level: info
@@ -40,6 +45,10 @@ routing:
 
 security:
   trustedProxies:
+    - 127.0.0.1
+    - '::1'
+  allowedBackendHosts:
+    - localhost
     - 127.0.0.1
     - '::1'
 

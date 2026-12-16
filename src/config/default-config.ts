@@ -11,6 +11,12 @@ export const DEFAULT_CONFIG: NexusConfig = {
     keepAliveTimeoutMs: 5_000,
     maxBodyBytes: 1_048_576, // 1 MiB default limit for Milestone 1
     shutdownTimeoutMs: 10_000,
+    tls: {
+      enabled: false,
+      certPath: './certs/server.crt',
+      keyPath: './certs/server.key',
+      minVersion: 'TLSv1.2',
+    },
   },
   logging: {
     level: 'info',
@@ -33,6 +39,7 @@ export const DEFAULT_CONFIG: NexusConfig = {
   },
   security: {
     trustedProxies: ['127.0.0.1', '::1'],
+    allowedBackendHosts: ['localhost', '127.0.0.1', '::1'],
   },
   healthCheck: {
     enabled: true,

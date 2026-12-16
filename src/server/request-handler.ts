@@ -612,6 +612,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
             backend,
             requestId,
             closeConnection: options.isDraining?.() === true,
+            ...(options.maxBodyBytes !== undefined ? { maxBodyBytes: options.maxBodyBytes } : {}),
             ...(hasRemainingAttempts
               ? {
                   suppressErrorResponse: true,

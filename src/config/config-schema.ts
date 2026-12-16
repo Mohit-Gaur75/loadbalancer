@@ -2,8 +2,31 @@ import { z } from 'zod';
 
 import { parseBackendEndpoint } from '../backend/backend.js';
 import { LOAD_BALANCER_ALGORITHMS } from '../load-balancer/backend-selector.js';
-import { HASH_KEY_SOURCES, LOG_LEVELS, type NexusConfig } from '../types/config.types.js';
+import { createBackendHostAllowlist, isBackendHostAllowed } from '../security/host-allowlist.js';
+import {
+  HASH_KEY_SOURCES,
+  LOG_LEVELS,
+  TLS_MIN_VERSIONS,
+  type NexusConfig,
+} from '../types/config.types.js';
 import { DEFAULT_CONFIG } from './default-config.js';
+
+const tlsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.server.tls.enabled),
+    certPath: z
+      .string()
+      .trim()
+      .min(1, 'server.tls.certPath cannot be empty')
+      .default(DEFAULT_CONFIG.server.tls.certPath),
+    keyPath: z
+      .string()
+      .trim()
+      .min(1, 'server.tls.keyPath cannot be empty')
+      .default(DEFAULT_CONFIG.server.tls.keyPath),
+    minVersion: z.enum(TLS_MIN_VERSIONS).default(DEFAULT_CONFIG.server.tls.minVersion),
+  })
+  .strict();
 
 const serverConfigSchema = z
   .object({
@@ -43,6 +66,7 @@ const serverConfigSchema = z
       .int()
       .positive('server.shutdownTimeoutMs must be > 0')
       .default(DEFAULT_CONFIG.server.shutdownTimeoutMs),
+    tls: tlsConfigSchema.default(DEFAULT_CONFIG.server.tls),
   })
   .strict()
   .refine((server) => server.headersTimeoutMs > server.keepAliveTimeoutMs, {
@@ -123,6 +147,17 @@ const securityConfigSchema = z
     trustedProxies: z
       .array(z.string().trim().min(1, 'trusted proxy entry cannot be empty'))
       .default([...DEFAULT_CONFIG.security.trustedProxies]),
+    allowedBackendHosts: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1, 'allowedBackendHosts entry cannot be empty')
+          .refine((val) => val !== '*', {
+            message: 'Wildcard "*" is not permitted in security.allowedBackendHosts',
+          }),
+      )
+      .default([...DEFAULT_CONFIG.security.allowedBackendHosts]),
   })
   .strict();
 
@@ -388,6 +423,7 @@ export const nexusConfigSchema = z
     routing: routingConfigSchema.default(DEFAULT_CONFIG.routing),
     security: securityConfigSchema.default({
       trustedProxies: [...DEFAULT_CONFIG.security.trustedProxies],
+      allowedBackendHosts: [...DEFAULT_CONFIG.security.allowedBackendHosts],
     }),
     healthCheck: healthCheckConfigSchema.default(DEFAULT_CONFIG.healthCheck),
     circuitBreaker: circuitBreakerConfigSchema.default({
@@ -404,4 +440,25 @@ export const nexusConfigSchema = z
     metrics: metricsConfigSchema.default(DEFAULT_CONFIG.metrics),
     admin: adminConfigSchema.default(DEFAULT_CONFIG.admin),
   })
-  .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;
+  .strict()
+  .superRefine((cfg, ctx) => {
+    const allowlist = createBackendHostAllowlist(cfg.security.allowedBackendHosts);
+    for (let index = 0; index < cfg.backends.length; index += 1) {
+      const backend = cfg.backends[index];
+      if (backend === undefined) {
+        continue;
+      }
+      try {
+        const endpoint = parseBackendEndpoint(backend.url);
+        if (!isBackendHostAllowed(endpoint.host, allowlist)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['backends', index, 'url'],
+            message: `Backend host "${endpoint.host}" is not permitted by security.allowedBackendHosts`,
+          });
+        }
+      } catch {
+        // Invalid backend URLs are already reported by backendConfigSchema.
+      }
+    }
+  }) satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

@@ -30,6 +30,7 @@ export interface ProxyDispatchOptions {
   readonly res: ServerResponse;
   readonly backend: Backend;
   readonly requestId: string;
+  readonly maxBodyBytes?: number;
   readonly agent?: http.Agent | https.Agent;
   readonly closeConnection?: boolean;
   readonly timeoutMs?: number;
@@ -126,6 +127,7 @@ export class ProxyEngine {
         onBodyBytes: (chunkBytes: number) => {
           bodyBytesForwarded += chunkBytes;
         },
+        ...(options.maxBodyBytes !== undefined ? { maxBodyBytes: options.maxBodyBytes } : {}),
         ...(options.closeConnection === true ? { closeConnection: true } : {}),
         ...(shouldRetryStatus !== undefined
           ? {
@@ -228,6 +230,9 @@ export class ProxyEngine {
 
       if (error instanceof PayloadTooLargeError) {
         const errorSent = sendProxyError(res, error, requestId, true);
+        if (!errorSent && !res.writableEnded && !res.destroyed) {
+          res.destroy();
+        }
         this.logger.warn(
           {
             requestId,

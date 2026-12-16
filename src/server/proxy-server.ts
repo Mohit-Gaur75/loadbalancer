@@ -1,15 +1,22 @@
-import http, { type RequestListener, type Server } from 'node:http';
+import fs from 'node:fs';
+import http, { type RequestListener, type Server as HttpServer } from 'node:http';
+import https, { type Server as HttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 
 import type { AppLogger } from '../logging/logger.js';
 import type { ServerConfig } from '../types/config.types.js';
+import { ConfigError } from '../utils/errors.js';
 import { createBasicRequestHandler } from './request-handler.js';
+
+export type NodeHttpServer = HttpServer | HttpsServer;
 
 export interface ProxyServerOptions {
   readonly config: ServerConfig;
   readonly logger: AppLogger;
   readonly requestListener?: RequestListener;
+  readonly cwd?: string;
 }
 
 export interface GracefulStopResult {
@@ -17,14 +24,58 @@ export interface GracefulStopResult {
   readonly durationMs: number;
 }
 
+function createUnderlyingServer(
+  config: ServerConfig,
+  listener: RequestListener,
+  cwd: string,
+): { server: NodeHttpServer; tlsEnabled: boolean } {
+  if (!config.tls.enabled) {
+    return { server: http.createServer(listener), tlsEnabled: false };
+  }
+
+  const resolvedCertPath = path.resolve(cwd, config.tls.certPath);
+  const resolvedKeyPath = path.resolve(cwd, config.tls.keyPath);
+
+  let cert: Buffer;
+  let key: Buffer;
+  try {
+    cert = fs.readFileSync(resolvedCertPath);
+  } catch (error) {
+    throw new ConfigError(
+      `Failed to read TLS certificate file at "${resolvedCertPath}"`,
+      [],
+      error,
+    );
+  }
+
+  try {
+    key = fs.readFileSync(resolvedKeyPath);
+  } catch (error) {
+    throw new ConfigError(`Failed to read TLS private key file at "${resolvedKeyPath}"`, [], error);
+  }
+
+  return {
+    server: https.createServer(
+      {
+        cert,
+        key,
+        minVersion: config.tls.minVersion,
+      },
+      listener,
+    ),
+    tlsEnabled: true,
+  };
+}
+
 /**
- * Wraps Node's http.Server with configurable timeouts, malformed HTTP clientError handling,
- * and graceful connection draining during shutdown.
+ * Wraps Node's http.Server / https.Server with configurable timeouts, malformed HTTP/TLS
+ * error handling, and graceful connection draining during shutdown.
  */
 export class ProxyServer {
   private readonly config: ServerConfig;
   private readonly logger: AppLogger;
-  private readonly server: Server;
+  private readonly server: NodeHttpServer;
+  private readonly tlsEnabled: boolean;
   private listening = false;
   private draining = false;
   private stopPromise: Promise<GracefulStopResult> | null = null;
@@ -41,12 +92,17 @@ export class ProxyServer {
         isDraining: () => this.draining,
       });
 
-    this.server = http.createServer(listener);
+    const created = createUnderlyingServer(this.config, listener, options.cwd ?? process.cwd());
+    this.server = created.server;
+    this.tlsEnabled = created.tlsEnabled;
     this.server.requestTimeout = this.config.requestTimeoutMs;
     this.server.headersTimeout = this.config.headersTimeoutMs;
     this.server.keepAliveTimeout = this.config.keepAliveTimeoutMs;
 
     this.server.on('clientError', this.handleClientError);
+    if (this.tlsEnabled) {
+      this.server.on('tlsClientError', this.handleTlsClientError);
+    }
     this.server.on('request', (_req, res) => {
       res.once('close', () => {
         if (this.draining) {
@@ -58,6 +114,16 @@ export class ProxyServer {
       });
     });
   }
+
+  private readonly handleTlsClientError = (err: NodeJS.ErrnoException, socket: Duplex): void => {
+    this.logger.warn(
+      { errCode: err.code, message: err.message },
+      'TLS handshake or client socket error',
+    );
+    if (!socket.destroyed) {
+      socket.destroy();
+    }
+  };
 
   private readonly handleClientError = (err: NodeJS.ErrnoException, socket: Duplex): void => {
     if (err.code === 'ECONNRESET' || !socket.writable) {
@@ -205,7 +271,11 @@ export class ProxyServer {
     return this.draining;
   }
 
-  public getRawServer(): Server {
+  public isTlsEnabled(): boolean {
+    return this.tlsEnabled;
+  }
+
+  public getRawServer(): NodeHttpServer {
     return this.server;
   }
 }
