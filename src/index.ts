@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { AdminServer } from './admin/admin-server.js';
 import { BackendRegistry } from './backend/backend-registry.js';
 import { loadConfig } from './config/config-loader.js';
 import { HealthMonitor } from './health/health-monitor.js';
@@ -43,6 +44,7 @@ function isDirectExecution(): boolean {
 }
 
 async function bootstrap(): Promise<void> {
+  const startedAtMs = Date.now();
   const metadata = getAppMetadata();
   const config = loadConfig({ allowMissingFile: true });
   const logger = createLogger({ level: config.logging.level });
@@ -159,6 +161,19 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const adminServer = config.admin.enabled
+    ? new AdminServer({
+        config: config.admin,
+        registry,
+        loadBalancer,
+        circuitBreakers,
+        rateLimiter,
+        logger,
+        startedAtMs,
+        isShuttingDown: () => shutdownHandler.isShuttingDown(),
+      })
+    : null;
+
   shutdownHandler.installSignalHandlers();
 
   try {
@@ -178,6 +193,16 @@ async function bootstrap(): Promise<void> {
         rateLimiter.stop();
       },
     });
+
+    if (adminServer !== null) {
+      shutdownHandler.register({
+        name: 'admin-server',
+        run: async () => {
+          await adminServer.stop();
+        },
+      });
+      await adminServer.start();
+    }
 
     shutdownHandler.register({
       name: 'proxy-http-server',

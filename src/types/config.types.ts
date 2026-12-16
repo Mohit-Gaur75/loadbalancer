@@ -101,6 +101,14 @@ export interface MetricsConfig {
   readonly path: string;
 }
 
+export interface AdminConfig {
+  readonly enabled: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly authTokenEnv: string;
+  readonly drainTimeoutMs: number;
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -114,4 +122,5 @@ export interface NexusConfig {
   readonly retry: RetryConfig;
   readonly connectionPool: ConnectionPoolConfig;
   readonly metrics: MetricsConfig;
+  readonly admin: AdminConfig;
 }

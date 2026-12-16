@@ -73,10 +73,12 @@ function applyEnvOverrides(
   const existingServer = isPlainRecord(result['server']) ? { ...result['server'] } : {};
   const existingLogging = isPlainRecord(result['logging']) ? { ...result['logging'] } : {};
   const existingMetrics = isPlainRecord(result['metrics']) ? { ...result['metrics'] } : {};
+  const existingAdmin = isPlainRecord(result['admin']) ? { ...result['admin'] } : {};
 
   let serverModified = false;
   let loggingModified = false;
   let metricsModified = false;
+  let adminModified = false;
 
   const envHost = env['NEXUSLB_HOST'];
   if (envHost !== undefined && envHost !== '') {
@@ -108,6 +110,18 @@ function applyEnvOverrides(
     metricsModified = true;
   }
 
+  const envAdminHost = env['NEXUSLB_ADMIN_HOST'];
+  if (envAdminHost !== undefined && envAdminHost !== '') {
+    existingAdmin['host'] = envAdminHost;
+    adminModified = true;
+  }
+
+  const envAdminPort = env['NEXUSLB_ADMIN_PORT'];
+  if (envAdminPort !== undefined && envAdminPort !== '') {
+    existingAdmin['port'] = Number(envAdminPort);
+    adminModified = true;
+  }
+
   if (serverModified || isPlainRecord(result['server'])) {
     result['server'] = existingServer;
   }
@@ -116,6 +130,9 @@ function applyEnvOverrides(
   }
   if (metricsModified || isPlainRecord(result['metrics'])) {
     result['metrics'] = existingMetrics;
+  }
+  if (adminModified || isPlainRecord(result['admin'])) {
+    result['admin'] = existingAdmin;
   }
 
   return result;

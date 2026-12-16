@@ -327,6 +327,29 @@ const metricsConfigSchema = z
   })
   .strict();
 
+const adminConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.admin.enabled),
+    host: z.string().trim().min(1, 'admin.host cannot be empty').default(DEFAULT_CONFIG.admin.host),
+    port: z
+      .number()
+      .int('admin.port must be an integer')
+      .min(0, 'admin.port must be >= 0')
+      .max(65535, 'admin.port must be <= 65535')
+      .default(DEFAULT_CONFIG.admin.port),
+    authTokenEnv: z
+      .string()
+      .trim()
+      .min(1, 'admin.authTokenEnv cannot be empty')
+      .default(DEFAULT_CONFIG.admin.authTokenEnv),
+    drainTimeoutMs: z
+      .number()
+      .int('admin.drainTimeoutMs must be an integer')
+      .positive('admin.drainTimeoutMs must be > 0')
+      .default(DEFAULT_CONFIG.admin.drainTimeoutMs),
+  })
+  .strict();
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -379,5 +402,6 @@ export const nexusConfigSchema = z
     }),
     connectionPool: connectionPoolConfigSchema.default(DEFAULT_CONFIG.connectionPool),
     metrics: metricsConfigSchema.default(DEFAULT_CONFIG.metrics),
+    admin: adminConfigSchema.default(DEFAULT_CONFIG.admin),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

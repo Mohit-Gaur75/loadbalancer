@@ -81,4 +81,11 @@ export const DEFAULT_CONFIG: NexusConfig = {
     port: 9091,
     path: '/metrics',
   },
+  admin: {
+    enabled: true,
+    host: '127.0.0.1',
+    port: 9090,
+    authTokenEnv: 'NEXUSLB_ADMIN_TOKEN',
+    drainTimeoutMs: 10_000,
+  },
 };

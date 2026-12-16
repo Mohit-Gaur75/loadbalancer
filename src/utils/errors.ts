@@ -133,3 +133,21 @@ export class RateLimitError extends NexusError {
     this.retryAfterSeconds = details.retryAfterSeconds;
   }
 }
+
+/**
+ * Raised when admin authentication credentials are missing or invalid.
+ */
+export class UnauthorizedError extends NexusError {
+  public constructor(message = 'Missing or invalid authentication token') {
+    super(message, 'UNAUTHORIZED', 401);
+  }
+}
+
+/**
+ * Raised when an authenticated or validated action is forbidden by security policy.
+ */
+export class ForbiddenError extends NexusError {
+  public constructor(message = 'Operation forbidden by security policy') {
+    super(message, 'FORBIDDEN', 403);
+  }
+}

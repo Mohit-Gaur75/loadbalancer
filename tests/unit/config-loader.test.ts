@@ -422,4 +422,46 @@ metrics:
       loadConfig({ filePath: validMetrics, env: { NEXUSLB_METRICS_PORT: 'bad-port' } }),
     ).toThrow(ConfigError);
   });
+
+  it('validates admin configuration and applies NEXUSLB_ADMIN_HOST/PORT env overrides without embedding token', () => {
+    const validAdmin = createTempConfigFile(
+      'admin.yaml',
+      `
+admin:
+  enabled: false
+  host: 0.0.0.0
+  port: 9095
+  authTokenEnv: CUSTOM_ADMIN_TOKEN
+  drainTimeoutMs: 15000
+`,
+    );
+    const config = loadConfig({
+      filePath: validAdmin,
+      env: {
+        NEXUSLB_ADMIN_HOST: '127.0.0.1',
+        NEXUSLB_ADMIN_PORT: '9099',
+        CUSTOM_ADMIN_TOKEN: 'secret-value-never-in-config',
+      },
+    });
+    expect(config.admin).toEqual({
+      enabled: false,
+      host: '127.0.0.1',
+      port: 9099,
+      authTokenEnv: 'CUSTOM_ADMIN_TOKEN',
+      drainTimeoutMs: 15_000,
+    });
+    expect(JSON.stringify(config)).not.toContain('secret-value-never-in-config');
+
+    const badDrainTimeout = createTempConfigFile(
+      'bad-admin.yaml',
+      `
+admin:
+  drainTimeoutMs: 0
+`,
+    );
+    expect(() => loadConfig({ filePath: badDrainTimeout, env: {} })).toThrow(ConfigError);
+    expect(() =>
+      loadConfig({ filePath: validAdmin, env: { NEXUSLB_ADMIN_PORT: 'invalid' } }),
+    ).toThrow(ConfigError);
+  });
 });
