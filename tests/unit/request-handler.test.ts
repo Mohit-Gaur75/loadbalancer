@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Backend } from '../../src/backend/backend.js';
 import { BackendRegistry } from '../../src/backend/backend-registry.js';
 import { createLogger } from '../../src/logging/logger.js';
+import { MetricsCollector } from '../../src/metrics/metrics-collector.js';
 import { createTrustedProxySet } from '../../src/proxy/header-manager.js';
 import type { ProxyEngine } from '../../src/proxy/proxy-engine.js';
 import { CircuitBreakerRegistry } from '../../src/resilience/circuit-breaker.js';
@@ -352,5 +353,87 @@ describe('createProxyRequestHandler with retryPolicy', () => {
 
     expect(proxyMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(body)).toMatchObject({ error: { code: 'BAD_GATEWAY' } });
+  });
+
+  it('sends fallback error and records metrics if a retry_status is returned when bodyBytesForwarded > 0 blocks retry', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const registry = new BackendRegistry([
+      { id: 'b1', url: 'http://127.0.0.1:3001', weight: 1 },
+      { id: 'b2', url: 'http://127.0.0.1:3002', weight: 1 },
+    ]);
+    const b1 = registry.getOrThrow('b1');
+    const metricsCollector = new MetricsCollector({ registry, collectDefaultMetrics: false });
+    const retryPolicy = new RetryPolicy({
+      config: {
+        enabled: true,
+        maxRetries: 2,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        jitter: false,
+        retryableMethods: ['POST'],
+        retryableStatusCodes: [502, 503, 504],
+      },
+    });
+
+    const proxyMock = vi.fn().mockResolvedValue({
+      backendId: 'b1',
+      statusCode: 503,
+      durationMs: 2,
+      outcome: 'retry_status',
+      bodyBytesForwarded: 12,
+      bodyStreamStarted: true,
+      retryable: false,
+    });
+    const proxyEngine = { proxy: proxyMock } as unknown as ProxyEngine;
+
+    const handler = createProxyRequestHandler({
+      logger,
+      proxyEngine,
+      selectBackend: () => b1,
+      retryPolicy,
+      metricsCollector,
+    });
+
+    let status = 0;
+    let body = '';
+    const req = {
+      method: 'POST',
+      url: '/orders',
+      httpVersionMajor: 1,
+      httpVersionMinor: 1,
+      headers: { host: 'localhost:8080' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as IncomingMessage;
+
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      setHeader: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
+      writeHead: vi.fn((code: number) => {
+        status = code;
+      }),
+      end: vi.fn((chunk?: string) => {
+        if (typeof chunk === 'string') {
+          body = chunk;
+        }
+      }),
+    } as unknown as ServerResponse;
+
+    handler(req, res);
+    await vi.waitFor(() => {
+      expect(status).toBe(503);
+    });
+
+    expect(proxyMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(body)).toMatchObject({ error: { code: 'NO_HEALTHY_BACKENDS' } });
+
+    const metricsText = await metricsCollector.renderMetrics();
+    expect(metricsText).toContain(
+      'nexuslb_http_requests_total{method="POST",status_code="503",backend_id="b1"} 1',
+    );
+    registry.destroyAllPools();
   });
 });

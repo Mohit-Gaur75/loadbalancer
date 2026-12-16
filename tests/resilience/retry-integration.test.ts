@@ -435,4 +435,49 @@ describe('RetryPolicy end-to-end resilience integration', () => {
     expect(b1Hits).toBe(1);
     expect(b2Hits).toBe(0);
   });
+
+  it('relays upstream retryable status cleanly instead of hanging when request body bytes were already forwarded', async () => {
+    let b1Hits = 0;
+    let b2Hits = 0;
+
+    const b1 = await startUpstreamServer((req, res) => {
+      b1Hits += 1;
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('upstream-503-after-body');
+      });
+    });
+    const b2 = await startUpstreamServer((_req, res) => {
+      b2Hits += 1;
+      res.writeHead(200);
+      res.end('should-never-be-hit');
+    });
+
+    const { proxyUrl } = await setupRetryProxy({
+      backends: [
+        { id: 'backend-1', url: b1.url },
+        { id: 'backend-2', url: b2.url },
+      ],
+      retryConfig: {
+        maxRetries: 2,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        jitter: false,
+        retryableMethods: ['GET', 'POST'],
+        retryableStatusCodes: [502, 503, 504],
+      },
+    });
+
+    const res = await fetch(`${proxyUrl}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: 42 }),
+    });
+
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe('upstream-503-after-body');
+    expect(b1Hits).toBe(1);
+    expect(b2Hits).toBe(0);
+  });
 });

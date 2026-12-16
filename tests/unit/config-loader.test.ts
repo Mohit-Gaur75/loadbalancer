@@ -384,4 +384,42 @@ connectionPool:
     );
     expect(() => loadConfig({ filePath: badFreeSockets, env: {} })).toThrow(ConfigError);
   });
+
+  it('validates metrics configuration and applies NEXUSLB_METRICS_HOST/PORT env overrides', () => {
+    const validMetrics = createTempConfigFile(
+      'metrics.yaml',
+      `
+metrics:
+  enabled: false
+  host: 0.0.0.0
+  port: 9100
+  path: /prom-metrics
+`,
+    );
+    const config = loadConfig({
+      filePath: validMetrics,
+      env: {
+        NEXUSLB_METRICS_HOST: '127.0.0.1',
+        NEXUSLB_METRICS_PORT: '9095',
+      },
+    });
+    expect(config.metrics).toEqual({
+      enabled: false,
+      host: '127.0.0.1',
+      port: 9095,
+      path: '/prom-metrics',
+    });
+
+    const badMetricsPath = createTempConfigFile(
+      'bad-metrics-path.yaml',
+      `
+metrics:
+  path: metrics-without-slash
+`,
+    );
+    expect(() => loadConfig({ filePath: badMetricsPath, env: {} })).toThrow(ConfigError);
+    expect(() =>
+      loadConfig({ filePath: validMetrics, env: { NEXUSLB_METRICS_PORT: 'bad-port' } }),
+    ).toThrow(ConfigError);
+  });
 });

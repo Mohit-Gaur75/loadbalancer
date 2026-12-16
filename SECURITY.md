@@ -1,7 +1,7 @@
 # NexusLB Security & Hardening Specification
 
-> **Document Status:** Pre-Implementation Security Design  
-> **Important Note:** Security features are implemented incrementally through Milestone 12. Even after Milestone 12 completes, NexusLB is a single-node, educational/portfolio L7 reverse proxy—it must **not** be treated as hardened equivalent to NGINX, Envoy, or Cloudflare edge proxies for hostile internet-facing production workloads.
+> **Document Status:** Implemented Controls through **Milestone 10** (Additional Hardening Planned in Milestones 11–12)  
+> **Important Note:** Even with Milestone 10 controls in place (and even after Milestones 11–12), NexusLB is a single-node, educational/portfolio L7 reverse proxy—it is **not** production-hardened and must **not** be treated as equivalent to NGINX, HAProxy, Envoy, or Cloudflare edge proxies for hostile internet-facing workloads.
 
 ---
 
@@ -10,63 +10,68 @@
 ```text
 [ Untrusted Public Clients ]
             │
-            ▼  (Data Plane :8080 — Untrusted Input Zone)
+            ▼  (Data Plane 127.0.0.1:8080 — Untrusted Input Zone)
 ┌───────────────────────────┐
-│   NexusLB Proxy Server    │◄──── [ Internal Operator (:9090, Bearer Auth) ]
-│   RateLimit / Validation  │────► [ Internal Prometheus (:9091, Loopback) ]
+│   NexusLB Proxy Server    │
+│   RateLimit / Validation  │────► [ Internal Prometheus (127.0.0.1:9091, Loopback) ]
 └───────────────────────────┘
             │
-            ▼  (Allowlisted Internal Backend Zone)
+            ▼  (Configured Backend Zone — config/nexuslb.yaml)
 [ Backend 1 ] [ Backend 2 ] [ Backend 3 ]
 ```
 
 ### Trust Assumptions
-1. **Data Plane (`:8080`)** receives completely untrusted headers, URLs, query strings, and chunked/fixed bodies.
-2. **Control Plane (`127.0.0.1:9090`) & Metrics Plane (`127.0.0.1:9091`)** are bound to loopback/private interfaces and must never be exposed publicly without reverse-proxy mTLS/VPN/firewall isolation.
-3. **Backends** are explicitly configured or allowlisted trusted internal services (`security.allowedBackendHosts`).
+1. **Data Plane (`:8080`)** receives untrusted headers, URLs, query strings, and payloads (bound to `127.0.0.1` by default).
+2. **Observability Plane (`127.0.0.1:9091`)** is bound to loopback by default and exposes operational metrics (`/metrics`, `/health`) without authentication; it must never be exposed publicly without network/firewall isolation.
+3. **Backends** are statically configured in `config/nexuslb.yaml` (`backends`). Dynamic admin registration and `security.allowedBackendHosts` allowlisting are not yet implemented.
 
 ---
 
-## 2. Planned Security Controls
+## 2. Implemented Security Controls (Milestones 1–10)
 
-### A. Preventing Open Proxy / SSRF Abuse
-- Reject absolute-form proxy requests (`GET http://evil.com/ HTTP/1.1` where `req.url` starts with `http://` or `https://`) with `400 Bad Request`—NexusLB only forwards origin-form paths (`/path?query`) to registered upstreams.
-- Validate all static and dynamically registered backend URLs (`POST /admin/backends`) against `security.allowedBackendHosts` and restrict protocols strictly to `http:` or `https:`.
+### A. Open-Proxy Request Target Validation
+- `parseRequestTarget` (`src/server/request-handler.ts`) validates that request targets are origin-form paths starting with `/` (or `*` for `OPTIONS *`), rejects control characters, and rejects absolute-form proxy URIs (`GET http://evil.com/ HTTP/1.1`) with `400 Bad Request` (`INVALID_REQUEST`).
+- Leading double slashes (`//evil.com/path`) are resolved against a fixed synthetic origin so they remain local paths and cannot switch hosts.
+- HTTP/1.1 requests missing a valid `Host` header are rejected with `400 Bad Request`.
 
 ### B. Safe Client IP Forwarding (`X-Forwarded-For` Anti-Spoofing)
-- **Vulnerability if naive:** If NexusLB blindly appends to an incoming `X-Forwarded-For` header, any client can send `X-Forwarded-For: 10.0.0.1` to spoof its IP to backends and bypass IP-based rate limiting.
-- **Control:** Extract the peer TCP IP from `req.socket.remoteAddress`. Only trust and append to incoming `X-Forwarded-For` if `remoteAddress` matches `security.trustedProxies`; otherwise discard the untrusted header and set `X-Forwarded-For` exclusively to `remoteAddress`.
+- `resolveClientIp` and `buildUpstreamHeaders` (`src/proxy/header-manager.ts`) check `req.socket.remoteAddress` against `security.trustedProxies` (default `['127.0.0.1', '::1']`).
+- Incoming `X-Forwarded-For` headers from untrusted peers are discarded and replaced with the real socket `remoteAddress` both when forwarding to backends and **before** `TokenBucketRateLimiter` evaluates per-IP limits—preventing attackers from bypassing rate limits via forged headers.
 
-### C. HTTP Header Sanitization & Smuggling Precautions
-- Strip all standard hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) **plus** every header token listed dynamically inside the `Connection` header.
-- Rely on Node.js `llhttp` strict HTTP parsing (`insecureHTTPParser: false` default) and avoid forwarding conflicting `Content-Length` + `Transfer-Encoding` combinations.
+### C. HTTP Header Sanitization
+- `buildUpstreamHeaders` and `buildDownstreamHeaders` (`src/proxy/header-manager.ts`) strip RFC 9110 hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) plus any custom header names listed dynamically inside `Connection`.
 
-### D. Request Size & Slowloris / Resource Exhaustion Mitigations
-- Enforce `security.maxBodyBytes` via an active byte-counting transform/listener on the incoming stream—protecting against both declared `Content-Length` payloads and unbounded `Transfer-Encoding: chunked` streams (`413 Payload Too Large`).
-- Configure Node `http.Server` limits: `headersTimeout`, `requestTimeout`, `keepAliveTimeout`, and `maxHeadersCount` to drop slow-header attacks.
-- Bound per-backend `http.Agent` `maxSockets` and bound the rate-limiter client table (`maxTrackedClients` + TTL cleanup) to prevent OOM DoS.
+### D. Request Size, Timeout, & Resource Exhaustion Controls
+- **Pre-Proxy `Content-Length` Guard:** `createProxyRequestHandler` parses and validates `Content-Length` (`parseContentLengthHeader` rejects duplicate/non-integer values with `400`) and rejects declared bodies exceeding `server.maxBodyBytes` (default `1_048_576` bytes) with `413 Payload Too Large` before forwarding.
+- **Server Timeouts:** `ProxyServer` configures Node's `http.Server` `requestTimeout`, `headersTimeout`, and `keepAliveTimeout` (`server.headersTimeoutMs > server.keepAliveTimeoutMs` enforced by Zod), and handles malformed `clientError` sockets with `400`/`408` responses.
+- **Pool & Rate-Limiter Bounds:** Each backend's `http.Agent`/`https.Agent` bounds concurrent sockets (`connectionPool.maxSocketsPerBackend`, `maxFreeSocketsPerBackend`), and `TokenBucketRateLimiter` bounds tracked client state (`maxTrackedClients` LRU eviction + `clientTtlMs` sweeper).
 
-### E. Admin API Authentication & Input Validation
-- Protect all `/admin/*` endpoints with Bearer authentication backed by `NEXUSLB_ADMIN_TOKEN`.
-- Compare tokens using constant-time `crypto.timingSafeEqual` (after matching SHA-256 digests so lengths never leak).
-- Validate every YAML config and JSON admin payload strictly through `zod` schemas before modifying runtime state.
+### E. Error Sanitization & Secret Log Redaction
+- `sendProxyError` (`src/proxy/error-handler.ts`) and error handling in `request-handler.ts` return sanitized JSON payloads (`{ error: { code, message, requestId } }`) without stack traces, backend host/port details, or filesystem paths.
+- `createLogger` (`src/logging/logger.ts`) configures Pino `redact` paths (`authorization`, `token`, `adminToken`, `headers.authorization`, `headers.cookie`, `headers["set-cookie"]`, `headers["x-api-key"]`, and `req`/`res` variants) and `sanitizeHeadersForEcho` masks sensitive headers.
 
-### F. Error Sanitization & Safe Logging
-- Return generic sanitized JSON error responses (`502`, `503`, `504`) to clients—never exposing stack traces, internal backend host/port details, or file paths.
-- Configure `pino` `redact` paths to mask `authorization`, `cookie`, `set-cookie`, `x-api-key`, and admin tokens automatically in all log records.
-
-### G. TLS Termination Design
-- Milestone 12 implements optional TLS termination on the Data Plane via `node:https` (`certPath`, `keyPath`, TLS 1.2+ minimum version), plus optional HTTPS upstream connections.
-- **Production Note:** In real production deployments, TLS termination is typically offloaded to dedicated edge proxies or cloud ALBs with automated ACME/cert-manager rotation, OCSP stapling, and hardware-accelerated BoringSSL/OpenSSL pools.
+### F. Loopback-First Default Bindings
+- Both `server.host` (`:8080`) and `metrics.host` (`:9091`) default to `127.0.0.1` so local runs do not unintentionally expose listeners on all network interfaces.
 
 ---
 
-## 3. Honest Remaining Risks & Limitations
+## 3. Unimplemented Security Controls (Planned for Milestones 11–12)
 
-Even after all planned hardening is completed, the following limitations remain inherent to this architecture:
+The following controls are **not** yet implemented in the Milestone 10 codebase:
 
-1. **Single-Process In-Memory State:** Rate limits, circuit breaker states, and active request counts live in one Node.js heap. Horizontal scaling across multiple NexusLB instances weakens per-IP rate limits unless backed by a shared store (e.g. Redis).
-2. **HTTP/1.1 Core Proxy:** Core proxy forwarding targets HTTP/1.1 (`node:http`/`node:https`). It does not implement HTTP/2 server push/multiplexing, HTTP/3 (QUIC), or gRPC bidirectional frame proxying.
-3. **Node.js Event Loop Contention:** Under extreme cryptographic TLS handshake bursts or malicious regex/JSON admin payloads, single-threaded JS execution can experience event-loop lag compared to multi-worker C/Rust event loops (`epoll`/`io_uring` + worker threads).
-4. **No Built-In WAF or Behavioral Bot Mitigation:** NexusLB applies rate limits and size bounds, not deep SQLi/XSS payload inspection or L3/L4 SYN-flood protection (which belongs at the OS/cloud firewall layer).
-5. **No Automated Zero-Downtime Certificate Reloading:** Updating TLS certificates requires a process restart or custom `SNICallback` / `server.setSecureContext()` wiring.
+1. **No Streaming Chunked-Body `413` Guard on Proxy Path:** While `createBasicRequestHandler` uses `readBoundedBody` and `createProxyRequestHandler` checks declared `Content-Length`, `forwardRequest` (`src/proxy/request-forwarder.ts`) does not yet count bytes on `Transfer-Encoding: chunked` streams during proxying (planned for Milestone 12). An untrusted client sending a chunked body without `Content-Length` could stream more than `server.maxBodyBytes` upstream.
+2. **No Backend Host Allowlist (SSRF Guard):** `security.allowedBackendHosts` and `src/security/host-allowlist.ts` are planned for Milestone 12. Currently any `http://` or `https://` URL configured in `config/nexuslb.yaml` is accepted.
+3. **No TLS Termination on Data Plane:** `ProxyServer` currently creates a plaintext `node:http` server (`server.tls` via `node:https` is planned for Milestone 12). Outbound `https:` backend agents are supported, but client-facing TLS termination requires a separate edge proxy until Milestone 12.
+4. **No Admin API:** The internal Admin API (`127.0.0.1:9090`) with timing-safe bearer auth is planned for Milestone 11 and does not exist yet.
+
+---
+
+## 4. Honest Inherent Architectural Limitations
+
+Even beyond Milestones 11–12, the following limitations remain inherent to NexusLB's design:
+
+1. **Single-Process In-Memory State:** Rate limits, circuit breaker states, and active request counts live in one Node.js heap. Horizontal scaling across multiple NexusLB instances weakens per-IP rate limits unless backed by a shared atomic store (e.g., Redis).
+2. **HTTP/1.1 Core Proxy Only:** Core forwarding uses `node:http`/`node:https` for HTTP/1.1. HTTP/2 multiplexing, HTTP/3 (QUIC), WebSocket upgrade tunneling, and gRPC bidirectional frame proxying are not implemented.
+3. **Node.js Event Loop Contention:** Single-threaded JavaScript execution can experience event-loop lag under CPU-heavy workloads compared to multi-worker C/Rust proxies (`epoll`/`io_uring`).
+4. **No Built-In WAF or L3/L4 DDoS Protection:** NexusLB applies rate limits and basic header/target checks, not SQLi/XSS payload inspection or SYN-flood/L3-L4 mitigation (which belong at the OS/cloud firewall layer).
+5. **No Automated Zero-Downtime Certificate Reloading:** Even once TLS termination is added, automated ACME/OCSP stapling and live cert hot-reloading are outside scope.

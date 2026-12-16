@@ -72,9 +72,11 @@ function applyEnvOverrides(
 
   const existingServer = isPlainRecord(result['server']) ? { ...result['server'] } : {};
   const existingLogging = isPlainRecord(result['logging']) ? { ...result['logging'] } : {};
+  const existingMetrics = isPlainRecord(result['metrics']) ? { ...result['metrics'] } : {};
 
   let serverModified = false;
   let loggingModified = false;
+  let metricsModified = false;
 
   const envHost = env['NEXUSLB_HOST'];
   if (envHost !== undefined && envHost !== '') {
@@ -94,11 +96,26 @@ function applyEnvOverrides(
     loggingModified = true;
   }
 
+  const envMetricsHost = env['NEXUSLB_METRICS_HOST'];
+  if (envMetricsHost !== undefined && envMetricsHost !== '') {
+    existingMetrics['host'] = envMetricsHost;
+    metricsModified = true;
+  }
+
+  const envMetricsPort = env['NEXUSLB_METRICS_PORT'];
+  if (envMetricsPort !== undefined && envMetricsPort !== '') {
+    existingMetrics['port'] = Number(envMetricsPort);
+    metricsModified = true;
+  }
+
   if (serverModified || isPlainRecord(result['server'])) {
     result['server'] = existingServer;
   }
   if (loggingModified || isPlainRecord(result['logging'])) {
     result['logging'] = existingLogging;
+  }
+  if (metricsModified || isPlainRecord(result['metrics'])) {
+    result['metrics'] = existingMetrics;
   }
 
   return result;

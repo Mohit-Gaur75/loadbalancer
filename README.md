@@ -1,104 +1,121 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** Active Incremental Development — **Milestone 4 Complete** (Round Robin, Smooth WRR, Least Connections, Consistent Hashing)  
-> **Target Runtime:** Node.js LTS (verified locally on v24.13.0) + TypeScript (strict mode)
+> **Project Status:** **Milestones 1–10 Implemented & Verified** (`npm test`: 30 test files, 153 tests passing) — Milestones 11–14 are planned and not yet implemented.  
+> **Target Runtime:** Node.js LTS (`>=22.0.0`, verified locally on `v24.13.0`) + TypeScript (strict mode)
 
-**NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, and Node.js Streams). It is designed as a serious systems-engineering portfolio project to explore and implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection management, observability, and fault tolerance without relying on pre-built proxy libraries.
+**NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, `node:stream`, `node:events`). It is designed as a systems-engineering project to implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection pooling, and Prometheus observability without relying on pre-built proxy or load-balancer libraries.
 
 ---
 
 ## Why NexusLB?
 
-In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** sit at the edge of distributed systems to route requests, isolate failing upstreams, and absorb traffic spikes. Building a stripped-down, transparent version from first principles illuminates how those systems actually work under the hood:
+In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** sit at the edge of distributed systems to route requests, isolate failing upstreams, and absorb traffic spikes. Building a transparent version from first principles illuminates how those systems work under the hood:
 
-- How Node.js multiplexes thousands of concurrent I/O sockets on an event loop.
+- How Node.js multiplexes concurrent I/O sockets on an event loop.
 - How HTTP requests and responses stream byte-for-byte with backpressure instead of buffering entire payloads in RAM.
 - How active health checks and passive circuit breakers work together to prevent cascading failures.
 - Why subtle distributed systems issues (retry storms, `X-Forwarded-For` spoofing, keep-alive socket exhaustion, and non-idempotent retries) occur and how to engineer around them.
 
-> **Honest Scope Statement:** NexusLB is a credible, well-tested, production-inspired engineering project—not a replacement for battle-tested C/C++/Rust proxies like NGINX, HAProxy, or Envoy. Known tradeoffs and single-node limitations are documented openly in [SECURITY.md](./SECURITY.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
+> **Honest Scope Statement:** NexusLB is a credible, well-tested, production-inspired engineering project—it is **not** production-hardened and is **not** a replacement for battle-tested C/C++/Rust proxies like NGINX, HAProxy, or Envoy. Several security and operational controls (streaming chunked `413` enforcement on the proxy path, backend host allowlisting, TLS termination, Admin API, Docker Compose stack, and Autocannon benchmarks) are planned for Milestones 11–14 and are not yet implemented. Known tradeoffs and limitations are documented openly in [SECURITY.md](./SECURITY.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
-## Core Capabilities (Planned Roadmap)
+## Capabilities & Milestone Status
 
-| Capability | Description | Target Milestone |
-| :--- | :--- | :--- |
-| **HTTP Server & Lifecycle** | Custom `node:http` listener, structured Pino logging, safe malformed-request handling, graceful shutdown | Milestone 1 (Done) |
-| **Backend Registry** | Dynamic backend inventory tracking ID, URL, weight, health, active requests, failures, latency stats | Milestone 2 (Done) |
-| **Streaming Reverse Proxy** | Zero-unnecessary-buffering request/response streaming, hop-by-hop header cleanup, `X-Forwarded-*`, request IDs, path rewriting | Milestone 3 (Done) |
-| **Load Balancing** | Round Robin, Weighted Round Robin, Least Connections (explicitly modeled on active HTTP requests), Consistent Hashing (virtual nodes) | Milestone 4 (Done) |
-| **Active Health Checks** | Periodic background HTTP probes via `undici` with configurable intervals, timeouts, and healthy/unhealthy thresholds | Milestone 5 |
-| **Circuit Breaker** | Per-backend `CLOSED` / `OPEN` / `HALF_OPEN` state machine protecting upstreams from cascading overload | Milestone 6 |
-| **Rate Limiting** | In-memory Token Bucket rate limiter (per client IP & global) with `429 Too Many Requests` and bounded memory eviction | Milestone 7 |
-| **Retry Policy** | Idempotency-aware retries, exponential backoff + jitter, pre-response-sent guard, status/network error filtering | Milestone 8 |
-| **Connection & Timeout Control** | Dedicated keep-alive `http.Agent` pooling, connect/request/response/idle timeouts, client abort cleanup | Milestone 9 |
-| **Observability** | `prom-client` Prometheus metrics (`GET /metrics`), latency histograms, Prometheus + Grafana integration | Milestone 10 |
-| **Admin Control Plane** | Authenticated internal Admin API for live backend management, draining, and runtime inspection | Milestone 11 |
-| **Security & Hardening** | Trusted proxy IP validation, payload size limits, secret log redaction, open-proxy prevention, TLS termination | Milestone 12 |
-| **Containerization** | Multi-service Docker Compose stack (NexusLB + 3 backend services + Prometheus + Grafana) | Milestone 13 |
-| **Benchmarking** | Repeatable Autocannon performance suite comparing algorithms, concurrency, and failure scenarios | Milestone 14 |
+| Capability | Description | Milestone | Status |
+| :--- | :--- | :--- | :--- |
+| **HTTP Server & Lifecycle** | Custom `node:http` listener, structured Pino logging, safe malformed-request handling, graceful shutdown | Milestone 1 | Implemented |
+| **Backend Registry** | Backend inventory tracking ID, URL, weight, health, active requests, failures, latency stats | Milestone 2 | Implemented |
+| **Streaming Reverse Proxy** | Streaming request/response forwarding, hop-by-hop header cleanup, `X-Forwarded-*`, request IDs, path rewriting | Milestone 3 | Implemented |
+| **Load Balancing** | Round Robin, Smooth Weighted Round Robin, Least Connections (active HTTP requests), Consistent Hashing (virtual nodes) | Milestone 4 | Implemented |
+| **Active Health Checks** | Periodic background HTTP probes via `undici` with `intervalMs`, `timeoutMs`, single-flight guard, and hysteresis thresholds | Milestone 5 | Implemented |
+| **Circuit Breaker** | Per-backend `CLOSED` / `OPEN` / `HALF_OPEN` state machine with epoch isolation and `LoadBalancer` integration | Milestone 6 | Implemented |
+| **Rate Limiting** | In-memory Token Bucket rate limiter (per client IP & global) with `429 Too Many Requests`, `Retry-After`/`X-RateLimit-*` headers, and bounded LRU/TTL eviction | Milestone 7 | Implemented |
+| **Retry Policy** | Idempotency-aware retries, exponential backoff + jitter, pre-`headersSent` / stream-safe guards, retryable status suppression | Milestone 8 | Implemented |
+| **Connection & Timeout Control** | Per-backend keep-alive `http.Agent`/`https.Agent` pool isolation, phase-aware `TimeoutManager` (connect/response/idle), pool teardown on shutdown | Milestone 9 | Implemented |
+| **Observability & Metrics** | Isolated `prom-client` `MetricsCollector`, dedicated `MetricsServer` (`127.0.0.1:9091/metrics`), Prometheus & Grafana provisioning configs | Milestone 10 | Implemented |
+| **Admin Control Plane** | Authenticated internal Admin API (`127.0.0.1:9090`) for live backend management, draining, and runtime inspection | Milestone 11 | Planned (Not Implemented) |
+| **Security Hardening & TLS** | Streaming chunked `413` guard on proxy path, `allowedBackendHosts` SSRF allowlist, TLS termination via `node:https` | Milestone 12 | Planned (Not Implemented) |
+| **Docker & Deployment Stack** | Multi-stage `docker/Dockerfile` and `docker-compose.yml` (NexusLB + 3 backends + Prometheus + Grafana) | Milestone 13 | Planned (Not Implemented) |
+| **Performance Benchmarking** | `autocannon` suite (`scripts/benchmark.ts`, `tests/performance/`) and measured results in `BENCHMARKS.md` | Milestone 14 | Planned (Not Implemented) |
 
 ---
 
-## Planned Repository Structure
+## Repository Structure
 
 ```text
 nexuslb/
 ├── src/
-│   ├── server/           # HTTP/HTTPS listener, request lifecycle orchestration, graceful shutdown
+│   ├── server/           # HTTP listener, request validation/orchestration, graceful shutdown
 │   ├── proxy/            # Core proxy engine, streaming forwarder, header manager, error mapping
 │   ├── load-balancer/    # Strategy selector, Round Robin, Weighted RR, Least Connections, Consistent Hash
-│   ├── backend/          # Backend model, registry, health/circuit state, runtime counters
-│   ├── health/           # Periodic active health prober and scheduler
+│   ├── backend/          # Backend model, per-backend Agent pool, registry, health & latency tracking
+│   ├── health/           # Periodic active health prober (undici) and monitor scheduler
 │   ├── resilience/       # Circuit breaker, token-bucket rate limiter, retry policy, timeout manager
 │   ├── config/           # YAML loader, Zod schema validation, default configuration
-│   ├── metrics/          # Prometheus collectors and dedicated metrics HTTP server
-│   ├── logging/          # Pino structured logger with redaction
-│   ├── admin/            # Internal authenticated Admin API server and route handlers
-│   ├── utils/            # Typed errors, request ID generator, helper utilities
+│   ├── metrics/          # Isolated prom-client MetricsCollector and internal MetricsServer
+│   ├── logging/          # Pino structured JSON logger with redaction
+│   ├── utils/            # Injectable Clock, typed domain errors, request ID generator
 │   ├── types/            # Shared TypeScript interfaces and domain types
-│   └── index.ts          # Application entrypoint and dependency wiring
+│   ├── admin/            # (Planned: Milestone 11 — not yet implemented)
+│   └── index.ts          # Application entrypoint, startup rollback, and shutdown wiring
 ├── tests/
-│   ├── unit/             # Pure logic tests (algorithms, circuit breaker, token bucket, config schema)
-│   ├── integration/      # End-to-end proxy tests against local mock HTTP servers
-│   ├── resilience/       # Fault injection (slow backends, mid-stream resets, timeouts, storms)
-│   └── performance/      # Autocannon and latency benchmark suites
-├── backend-servers/      # Sample backend servers (server-1, server-2, server-3) for demos & testing
-├── config/               # Sample YAML configuration (nexuslb.yaml)
-├── scripts/              # Local runners for demo backends and benchmarks
-├── docker/               # Multi-stage Dockerfile and monitoring configs (Prometheus/Grafana)
-├── docker-compose.yml    # Full local demo stack
+│   ├── unit/             # Pure logic unit tests (algorithms, circuit breaker, token bucket, metrics, config)
+│   ├── integration/      # End-to-end proxy, rate-limit, health-monitor, and metrics-server tests
+│   ├── resilience/       # Fault-injection tests (circuit breaker, retry policy, connection pool/timeouts)
+│   └── performance/      # (Planned: Milestone 14 — not yet implemented)
+├── backend-servers/      # Sample backend servers (server-1, server-2, server-3) for local testing
+├── config/               # Default YAML configuration (nexuslb.yaml)
+├── scripts/              # Local runner for demo backends (scripts/start-backends.ts)
+├── docker/
+│   ├── prometheus/       # Prometheus scrape config (scrapes nexuslb:9091/metrics every 5s)
+│   └── grafana/          # Grafana Prometheus datasource & NexusLB dashboard JSON
 ├── README.md             # Project overview & quickstart
 ├── ARCHITECTURE.md       # System design, request lifecycle, and engineering tradeoffs
-├── DEVELOPMENT.md        # 14-milestone roadmap, concepts, setup, and engineering standards
-├── API.md                # YAML config contract, Admin API, Proxy behavior, and Prometheus metrics
-├── BENCHMARKS.md         # Benchmark methodology and measured performance results
-└── SECURITY.md           # Threat model, implemented controls, and honest limitations
+├── DEVELOPMENT.md        # 14-milestone roadmap, acceptance criteria, and engineering standards
+├── API.md                # YAML config contract, proxy behavior, and Prometheus metrics
+├── BENCHMARKS.md         # Benchmark methodology (results to be populated in Milestone 14)
+└── SECURITY.md           # Threat model, implemented controls (M1–M10), and honest limitations
 ```
+
+---
+
+## Configuration Overview (`config/nexuslb.yaml`)
+
+NexusLB loads `config/nexuslb.yaml` (override via `NEXUSLB_CONFIG_PATH`), merges supported environment overrides (`NEXUSLB_HOST`, `NEXUSLB_PORT`, `NEXUSLB_LOG_LEVEL`, `NEXUSLB_METRICS_HOST`, `NEXUSLB_METRICS_PORT`), and validates strictly via Zod:
+
+- `server`: `host`, `port`, `requestTimeoutMs`, `headersTimeoutMs`, `keepAliveTimeoutMs`, `maxBodyBytes`, `shutdownTimeoutMs`
+- `logging`: `level`
+- `loadBalancer`: `algorithm` (`round-robin` | `weighted-round-robin` | `least-connections` | `consistent-hashing`), `consistentHash` (`keySource`, `headerName`, `cookieName`, `virtualNodes`)
+- `backends`: array of `{ id, url, weight }`
+- `routing`: `preserveHost`, `pathRewrite.stripPrefix`
+- `security`: `trustedProxies`
+- `healthCheck`: `enabled`, `path`, `intervalMs`, `timeoutMs`, `unhealthyThreshold`, `healthyThreshold`
+- `circuitBreaker`: `enabled`, `failureThreshold`, `recoveryTimeoutMs`, `halfOpenMaxProbes`, `failureStatusCodes`
+- `rateLimit`: `enabled`, `requestsPerSecond`, `burstCapacity`, `globalRequestsPerSecond`, `globalBurstCapacity`, `maxTrackedClients`, `clientTtlMs`
+- `retry`: `enabled`, `maxRetries`, `baseDelayMs`, `maxDelayMs`, `jitter`, `retryableMethods`, `retryableStatusCodes`
+- `connectionPool`: `keepAlive`, `maxSocketsPerBackend`, `maxFreeSocketsPerBackend`, `idleSocketTimeoutMs`, `connectTimeoutMs`, `responseTimeoutMs`
+- `metrics`: `enabled`, `host` (default `127.0.0.1`), `port` (default `9091`), `path` (default `/metrics`)
 
 ---
 
 ## Tech Stack
 
-- **Core Runtime:** Node.js LTS (v24.13.0 verified locally), TypeScript (strict mode, ESM `NodeNext`)
-- **Networking:** Built-in `node:http`, `node:https`, `node:stream`, `node:events`, plus `undici` for active health probes
+- **Core Runtime:** Node.js LTS (`>=22.0.0`, verified locally on `v24.13.0`), TypeScript (strict mode, ESM `NodeNext`)
+- **Networking:** Built-in `node:http`, `node:https`, `node:stream`, `node:events`, plus `undici` for active background health probes
 - **Configuration & Logging:** `yaml`, `zod`, `pino`
-- **Testing & Quality:** Vitest, Supertest (where appropriate for Admin API tests), ESLint, Prettier
-- **Observability & Benchmarking:** `prom-client`, Prometheus, Grafana, Autocannon
-- **Deployment:** Docker, Docker Compose
+- **Observability:** `prom-client` (plus Prometheus & Grafana configuration files)
+- **Testing & Quality:** Vitest, `@vitest/coverage-v8`, ESLint (`strictTypeChecked`), Prettier (`endOfLine: "lf"`)
 
 ---
 
 ## Documentation Map
 
-Start here to understand the complete design before Milestone 1 implementation begins:
-
-1. **[ARCHITECTURE.md](./ARCHITECTURE.md)** — Module responsibilities, separated data/control planes, request lifecycle diagrams, and systems tradeoffs.
-2. **[DEVELOPMENT.md](./DEVELOPMENT.md)** — Complete 14-milestone incremental roadmap, acceptance criteria, learning objectives, and initial project setup.
-3. **[API.md](./API.md)** — Proxy forwarding rules, `nexuslb.yaml` configuration schema, Admin API endpoints, and Prometheus metrics specification.
-4. **[SECURITY.md](./SECURITY.md)** — Security model, hardening measures, trust boundaries, and known limitations.
-5. **[BENCHMARKS.md](./BENCHMARKS.md)** — Repeatable Autocannon test plan and results tables (to be populated during Milestone 14).
+1. **[ARCHITECTURE.md](./ARCHITECTURE.md)** — Module responsibilities, network planes, implemented request & shutdown lifecycle, and systems tradeoffs.
+2. **[DEVELOPMENT.md](./DEVELOPMENT.md)** — Complete 14-milestone roadmap (Milestones 1–10 checked off, Milestones 11–14 planned), engineering standards, and setup.
+3. **[API.md](./API.md)** — Proxy forwarding rules, `nexuslb.yaml` configuration schema, Prometheus metrics specification, and planned Admin API contract.
+4. **[SECURITY.md](./SECURITY.md)** — Security model, controls implemented through Milestone 10, unimplemented M11–M12 hardening items, and honest limitations.
+5. **[BENCHMARKS.md](./BENCHMARKS.md)** — Autocannon test plan (to be executed and populated in Milestone 14).
 
 ---
 
@@ -112,12 +129,13 @@ npm install
 npm run backends
 
 # 3. Run NexusLB in development mode (loads config/nexuslb.yaml)
+#    Proxy listens on 127.0.0.1:8080, metrics server on 127.0.0.1:9091/metrics
 npm run dev
 
-# 4. Build TypeScript & run unit + integration tests
+# 4. Run full build, typecheck, lint, format check, and test suite
 npm run build
+npm run typecheck
+npm run lint
+npm run format:check
 npm test
-
-# 5. Run full Docker demo stack (Planned: Milestone 13)
-docker compose up --build
 ```

@@ -1,38 +1,38 @@
 # NexusLB Architecture Specification
 
-> **Document Status:** Pre-Implementation Design Specification  
-> **Scope:** Module boundaries, network planes, end-to-end request lifecycle, and distributed systems tradeoffs.
+> **Document Status:** Implemented through **Milestone 10** (Milestones 11–14 Planned / Not Yet Implemented)  
+> **Scope:** Module boundaries, network planes, implemented request and shutdown lifecycles, and systems engineering tradeoffs.
 
 ---
 
 ## 1. Architectural Philosophy
 
-NexusLB separates responsibilities into **three distinct network planes** and **layered domain modules** so that proxy traffic spikes, health monitoring, and runtime administration do not interfere with one another:
+NexusLB separates responsibilities into distinct network planes and layered domain modules so that proxy traffic, background health checks, and metrics scraping do not interfere with one another:
 
-1. **Data Plane (Public Proxy Server — e.g. `:8080`)**  
-   Handles untrusted client HTTP/HTTPS traffic, rate limiting, routing, circuit checking, streaming forwarding, and retries.
-2. **Control Plane (Internal Admin Server — e.g. `127.0.0.1:9090`)**  
-   Bound to loopback/private interface by default and protected by bearer authentication. Manages backend registration, graceful draining, and runtime inspection.
-3. **Observability Plane (Internal Metrics Server — e.g. `127.0.0.1:9091`)**  
-   Exposes Prometheus metrics (`GET /metrics`) and process readiness probes separately from client proxy traffic so backend path collisions (e.g. a backend app exposing its own `/metrics`) cannot conflict with NexusLB telemetry.
+1. **Data Plane (`ProxyServer` — default `127.0.0.1:8080`)** — *Implemented*  
+   Handles incoming HTTP/1.1 proxy traffic, liveness probes (`GET /__nexuslb/health`), trusted-IP resolution, token-bucket rate limiting, load balancing, circuit breaking, streaming forwarding, phase-aware timeouts, and retries.
+2. **Observability Plane (`MetricsServer` — default `127.0.0.1:9091`)** — *Implemented*  
+   Exposes Prometheus metrics (`GET /metrics` by default) and `GET /health` separately from client proxy traffic so backend path collisions (e.g., an upstream app exposing its own `/metrics`) cannot conflict with NexusLB telemetry.
+3. **Control Plane (`AdminServer` — planned `127.0.0.1:9090`)** — *Planned: Milestone 11 (Not Yet Implemented)*  
+   Internal bearer-authenticated management API for dynamic backend registration, graceful draining, and runtime inspection.
 
 ---
 
 ## 2. Module Responsibilities (`src/`)
 
-| Directory / Module | Core Responsibility | Why It Exists Separately |
-| :--- | :--- | :--- |
-| **`server/`** | Owns `http.Server`/`https.Server` instances, request context creation, server-level socket timeouts, and graceful shutdown orchestration. | Isolates Node.js server lifecycle & OS signal handling from HTTP proxying logic. |
-| **`proxy/`** | Implements the reverse proxy engine: hop-by-hop header stripping, `X-Forwarded-*` injection, path rewriting, stream piping, backpressure handling, and proxy error mapping (`502`/`503`/`504`). | Keeps core Node.js HTTP stream mechanics clean, testable, and free of routing or config logic. |
-| **`load-balancer/`** | Strategy interface + concrete algorithms (`RoundRobin`, `WeightedRoundRobin`, `LeastConnections`, `ConsistentHashing`) + backend selection coordinator. | Enables swapping/testing balancing algorithms independently via a shared `LoadBalancerStrategy` contract. |
-| **`backend/`** | Stores backend metadata, mutable runtime counters (`activeRequests`, `totalRequests`, `failureCount`, EWMA/windowed latency), health state, and dedicated keep-alive `http.Agent`. | Centralizes per-upstream state and connection pool isolation so one slow backend cannot starve others. |
-| **`health/`** | Runs periodic active probes (`undici`) against configured health paths and emits transition events (`HEALTHY` ↔ `UNHEALTHY`) after threshold counts. | Decouples background probing timers from the synchronous request path. |
-| **`resilience/`** | Implements the Token-Bucket `RateLimiter`, per-backend `CircuitBreaker`, `RetryPolicy`, and `TimeoutManager`. | Isolates fault-tolerance state machines so each can be unit-tested deterministically with mocked clocks. |
-| **`config/`** | Parses `nexuslb.yaml`, merges environment overrides and defaults, validates via `zod`, and produces immutable configuration snapshots. | Prevents malformed config from starting the proxy or corrupting live routing during reloads. |
-| **`metrics/`** | Defines `prom-client` counters, gauges, and histograms, and serves `/metrics`. | Subscribes to request/health/circuit events without polluting core proxy modules with Prometheus formatting. |
-| **`logging/`** | Configures `pino` structured JSON logging with automatic redaction of sensitive headers and secrets. | Enforces consistent correlation (`requestId`) and zero secret leakage across all modules. |
-| **`admin/`** | Internal authenticated management API (`GET/POST/PATCH/DELETE` backends, stats, circuit states). | Prevents administrative control routes from sharing the untrusted public data-plane router. |
-| **`utils/`** & **`types/`** | Typed domain errors (`ProxyError`, `RateLimitError`, `CircuitOpenError`), UUID/nanoid request IDs, and strict TypeScript contracts. | Prevents circular dependencies and standardizes error translation to HTTP status codes. |
+| Directory / Module | Status | Core Responsibility | Why It Exists Separately |
+| :--- | :--- | :--- | :--- |
+| **`server/`** | Implemented | `ProxyServer` (`http.Server`, timeouts, `clientError`, graceful drain), `createProxyRequestHandler` (validation, rate-limit check, retry loop, metrics recording), and `ShutdownHandler` (`SIGINT`/`SIGTERM` FIFO hooks). | Isolates Node.js server lifecycle & OS signal handling from low-level proxy stream forwarding. |
+| **`proxy/`** | Implemented | `ProxyEngine`, `forwardRequest`, `relayUpstreamResponse`, `header-manager.ts`, and `error-handler.ts` (`mapUpstreamError`, `classifyUpstreamErrorType`, `sendProxyError`). | Keeps Node.js HTTP stream mechanics, backpressure, hop-by-hop header stripping, and sanitized error formatting modular and testable. |
+| **`load-balancer/`** | Implemented | `LoadBalancer` coordinator + `RoundRobin`, `WeightedRoundRobin` (smooth NGINX-style), `LeastConnections`, and `ConsistentHashing` strategies. | Allows swapping/testing balancing algorithms behind a common `BackendSelector` interface with eligibility & `excludeIds` filtering. |
+| **`backend/`** | Implemented | `Backend` (per-backend `http.Agent`/`https.Agent` pool, active request counter, health/admin states, latency stats), `BackendHealthTracker` (hysteresis), and `BackendRegistry` (lifecycle events + pool cleanup). | Centralizes per-upstream state and connection pool isolation so one slow backend cannot starve others. |
+| **`health/`** | Implemented | `probeBackendHealth` (`undici.request`) and `HealthMonitor` (dedicated `undici.Agent`, per-backend `AbortController`, single-flight guard, removal race guard). | Decouples background probing timers and `undici` sockets from the synchronous data plane. |
+| **`resilience/`** | Implemented | `CircuitBreaker` & `CircuitBreakerRegistry` (epoch-isolated `CLOSED`/`OPEN`/`HALF_OPEN`), `TokenBucketRateLimiter` (global + per-IP LRU/TTL), `RetryPolicy` (idempotency, exponential backoff + jitter), and `TimeoutManager` (connect/response/idle phases). | Isolates fault-tolerance state machines with injectable `Clock` (`src/utils/clock.ts`) for deterministic testing. |
+| **`config/`** | Implemented | Parses `config/nexuslb.yaml`, applies `NEXUSLB_*` env overrides, validates strictly via `zod`, and deep-freezes `NexusConfig`. | Prevents malformed configuration from starting the proxy. |
+| **`metrics/`** | Implemented | `MetricsCollector` (isolated `promClient.Registry`, 10 `nexuslb_*` metrics, scrape-time `syncState()` with gauge reset) and `MetricsServer` (`GET /metrics`, `GET /health`). | Keeps Prometheus formatting and scrape-time state aggregation decoupled from proxy modules. |
+| **`logging/`** | Implemented | Configures `pino` structured JSON logging with automatic redaction (`authorization`, `token`, `cookie`, `set-cookie`, `x-api-key`). | Enforces consistent `requestId` correlation and secret masking across log records. |
+| **`utils/` & `types/`** | Implemented | Injectable `Clock`, typed `NexusError` hierarchy (`BadRequestError`, `PayloadTooLargeError`, `RateLimitError`, `CircuitOpenError`, `BadGatewayError`, `ServiceUnavailableError`, `GatewayTimeoutError`), `resolveRequestId`, and strict TypeScript types. | Prevents circular dependencies and standardizes error mapping. |
+| **`admin/`** | Planned (M11) | Authenticated internal Admin REST API (`src/admin/`). | *Not yet implemented.* |
 
 ---
 
@@ -40,130 +40,116 @@ NexusLB separates responsibilities into **three distinct network planes** and **
 
 ```mermaid
 flowchart LR
-    Client["Client (HTTP/HTTPS)"] -->|"Data Plane (:8080)"| Server["server/proxy-server.ts"]
-    Server --> RateLimit["resilience/rate-limiter.ts"]
+    Client["Client (HTTP/1.1)"] -->|"Data Plane (:8080)"| Server["server/proxy-server.ts"]
+    Server --> Handler["server/request-handler.ts"]
+    Handler --> RateLimit["resilience/rate-limiter.ts"]
     RateLimit -->|"Allowed"| LB["load-balancer/load-balancer.ts"]
     RateLimit -->|"Exceeded (429)"| Client
-    LB -->|"Select Healthy + Non-Open Backend"| CB["resilience/circuit-breaker.ts"]
-    CB --> Proxy["proxy/proxy-engine.ts"]
-    Proxy -->|"http.Agent Keep-Alive Stream"| B1["Backend 1"]
-    Proxy -->|"http.Agent Keep-Alive Stream"| B2["Backend 2"]
-    Proxy -->|"http.Agent Keep-Alive Stream"| B3["Backend 3"]
+    LB -->|"Select HEALTHY + ACTIVE + !OPEN Backend"| CB["resilience/circuit-breaker.ts"]
+    CB --> Proxy["proxy/proxy-engine.ts + timeout-manager.ts"]
+    Proxy -->|"Per-Backend Agent Pool"| B1["Backend 1"]
+    Proxy -->|"Per-Backend Agent Pool"| B2["Backend 2"]
+    Proxy -->|"Per-Backend Agent Pool"| B3["Backend 3"]
 
-    Health["health/health-checker.ts"] -.->|"Periodic undici Probes"| B1
+    Health["health/health-monitor.ts"] -.->|"Periodic undici Probes"| B1
     Health -.->|"Periodic undici Probes"| B2
     Health -.->|"Periodic undici Probes"| B3
     Health -->|"Updates Health State"| Registry["backend/backend-registry.ts"]
 
-    AdminUser["Operator / CI"] -->|"Control Plane (127.0.0.1:9090)"| Admin["admin/admin-server.ts"]
-    Admin -->|"Drain / Register / Inspect"| Registry
-
     Prom["Prometheus Scraper"] -->|"Observability Plane (127.0.0.1:9091)"| Metrics["metrics/metrics-server.ts"]
+    Metrics -->|"syncState()"| Collector["metrics/metrics-collector.ts"]
 ```
+
+*(Note: TLS termination on `ProxyServer` and the `AdminServer` control plane on `:9090` are planned for Milestones 11–12 and are not yet present in `src/`.)*
 
 ---
 
-## 4. End-to-End Request Lifecycle
-
-When a client sends an HTTP request to NexusLB, the request moves through a deterministic pipeline managed via a per-request `RequestContext`:
+## 4. End-to-End Request Lifecycle (Implemented)
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant C as Client
     participant S as ProxyServer & RequestHandler
-    participant RL as RateLimiter
+    participant RL as TokenBucketRateLimiter
     participant LB as LoadBalancer & Registry
-    participant CB as CircuitBreaker
-    participant P as ProxyEngine & HeaderManager
+    participant CB as CircuitBreakerRegistry
+    participant P as ProxyEngine & TimeoutManager
+    participant M as MetricsCollector
     participant B as Selected Backend
 
     C->>S: TCP Connect + HTTP Request
-    S->>S: Enforce header/body size limits & generate X-Request-Id
-    S->>RL: checkLimit(trustedClientIp)
+    S->>S: Generate X-Request-Id, check draining, validate method/Host/target/Content-Length
+    S->>RL: consume(resolveClientIp(remoteAddress, X-Forwarded-For, trustedProxies))
     alt Rate limit exceeded
-        RL-->>S: Reject + Retry-After / X-RateLimit-* headers
+        RL-->>S: Reject + X-RateLimit-* + Retry-After
+        S->>M: recordRateLimitRejection(scope) + recordHttpRequest(429, "none")
         S-->>C: 429 Too Many Requests
     else Allowed
-        S->>LB: selectBackend(requestContext, excludeIds)
-        LB->>CB: Check backend eligibility (HEALTHY && !OPEN)
-        alt No eligible backend available
-            LB-->>S: ServiceUnavailableError
-            S-->>C: 503 Service Unavailable
-        else Backend selected
-            LB->>LB: Increment activeRequests
-            S->>P: forward(req, res, backend, timeoutMs)
-            P->>P: Strip hop-by-hop headers, set X-Forwarded-*, rewrite path
-            P->>B: http.request() via backend keep-alive http.Agent
-            P-->>B: Pipe req body stream (with backpressure)
-            alt Backend responds cleanly
-                B-->>P: Status + Headers + Response Stream
-                P->>P: Strip backend hop-by-hop headers
-                P-->>C: Pipe res stream (with backpressure)
-                P->>CB: recordSuccess()
-                LB->>LB: Decrement activeRequests & update latency stats
-            else Network error / 5xx before headers sent
-                P->>CB: recordFailure()
-                LB->>LB: Decrement activeRequests
-                P->>P: Evaluate RetryPolicy (idempotent? attempts left? pre-body/buffer safe?)
-                alt Retryable
-                    P->>LB: Select next backend (excluding failed ID) after backoff
-                else Not retryable or retries exhausted
-                    P-->>C: Sanitized 502 / 504 JSON error
+        loop attempt = 0 .. maxRetries
+            S->>LB: selectBackend(req, excludeIds) + circuitBreakers.tryAcquire(id)
+            alt No eligible backend on attempt 0
+                S->>M: recordProxyError("no_backend") + recordHttpRequest(503, "none")
+                S-->>C: 503 Service Unavailable
+            else Backend acquired
+                S->>P: proxy({ req, res, backend, suppressErrorResponse?, shouldRetryStatus? })
+                P->>B: http/https.request() via backend.getAgent() + TimeoutManager
+                alt Backend responds cleanly
+                    B-->>P: Status + Headers + Response Stream
+                    P-->>C: pipeline(proxyRes, res)
+                    P-->>S: completed
+                    S->>CB: recordSuccess / recordFailure(5xx)
+                    S->>M: recordRetry(if attempt >= 1) + recordHttpRequest(status, backendId)
+                else Upstream error or retryable status
+                    P-->>S: upstream_error / retry_status
+                    S->>CB: recordFailure(backendId, epoch)
+                    S->>M: recordProxyError(errorType) + recordRetry(if attempt >= 1)
+                    S->>S: If retryable, add backendId to excludeIds + cancellable backoff sleep
                 end
             end
         end
     end
 ```
 
-### Detailed Lifecycle Stages
+### Detailed Lifecycle & Shutdown Stages
 
 1. **Connection Accept & Parsing (`node:http`)**  
-   Node's `http.Server` (backed by `libuv` and `llhttp`) accepts the TCP socket, parses the HTTP start-line and headers asynchronously, and fires the `'request'` event with `(req: IncomingMessage, res: ServerResponse)` **before** the request body finishes arriving.
-2. **Pre-Validation & Context Creation**  
-   NexusLB generates an `X-Request-Id`, checks if the server is shutting down (`503` with `Connection: close` if draining), verifies the target is a relative origin-form URL (blocking open-proxy absolute URLs), and initializes high-resolution timing (`process.hrtime.bigint()`).
+   `ProxyServer` wraps `http.Server` with `requestTimeout`, `headersTimeout`, `keepAliveTimeout`, malformed `clientError` handling (`400` / `408`), and graceful connection draining (`closeIdleConnections()` + drain timeout).
+2. **Pre-Validation & Liveness**  
+   `createProxyRequestHandler` resolves/generates `X-Request-Id`, rejects requests while draining (`503 SERVER_SHUTTING_DOWN` with `Connection: close`), requires HTTP method and HTTP/1.1 `Host` header, validates origin-form request targets (`parseRequestTarget` blocks absolute-form open-proxy URIs with `400`), checks declared `Content-Length` against `server.maxBodyBytes` (`413`), and serves `GET /__nexuslb/health` (`200`) before rate limiting.
 3. **Trusted IP Resolution & Rate Limiting**  
-   Client IP is resolved using the configured `trustedProxies` rule—never blindly trusting spoofable `X-Forwarded-For` headers from untrusted peers. The `RateLimiter` checks global and per-IP token buckets.
-4. **Backend Selection & Eligibility Gate**  
-   The `LoadBalancer` filters `BackendRegistry` entries to backends that are:
-   - Administrative status `ACTIVE` (not `DRAINING` or `DISABLED`)
-   - Active health status `HEALTHY`
-   - Circuit breaker `CLOSED`, or `HALF_OPEN` with an available probe slot
-   - Not in the current request's `attemptedBackendIds` set (during retries)
-   Then the configured strategy (`round-robin`, `weighted-round-robin`, `least-connections`, or `consistent-hashing`) picks one backend.
-5. **Header Transformation**  
-   `HeaderManager` removes standard RFC 9110 hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) plus any custom header names listed inside the `Connection` header itself. It updates `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Request-Id`, and applies any configured path rewrite.
-6. **Streaming & Backpressure Management**  
-   `req.pipe(proxyReq)` streams incoming request body chunks directly to the upstream socket, and `proxyRes.pipe(res)` streams response chunks back to the client. If the client reads slowly, Node's stream `highWaterMark` signals pause reading from the backend socket automatically (backpressure), keeping memory bounded per connection.
-7. **Disconnects, Timeouts, and Cleanup**  
-   - If the client closes prematurely (`req.on('close')` before response completion), NexusLB aborts `proxyReq.destroy()` immediately so the backend stops doing wasted work.
-   - If the upstream exceeds `connectTimeoutMs` or `responseTimeoutMs`, `proxyReq` is aborted, `activeRequests` is decremented via a `finally`/cleanup guard (guaranteed once-only execution), and retry/error handling runs.
+   `resolveClientIp` only trusts `X-Forwarded-For` when `req.socket.remoteAddress` is in `security.trustedProxies`. `TokenBucketRateLimiter` evaluates global and per-IP buckets atomically, attaches `X-RateLimit-*` headers, and returns `429` + `Retry-After` on exhaustion.
+4. **Backend Selection & Circuit Breaker Probe Acquisition**  
+   `LoadBalancer` filters `BackendRegistry` entries to `ACTIVE` + `HEALTHY` backends where `circuitBreakers.isAvailable(id)` is true and `id` is not in `excludeIds`. `acquireNextBackend` calls `circuitBreakers.tryAcquire(id)` so `HALF_OPEN` probe concurrency (`halfOpenMaxProbes`) is strictly enforced; if a concurrent race exhausts probe slots, that backend is added to `excludeIds` and another is selected.
+5. **Streaming Forwarding & Phase-Aware Timeouts**  
+   `ProxyEngine` strips RFC 9110 + `Connection`-listed hop-by-hop headers, sets `X-Forwarded-*` and `X-Request-Id`, rewrites paths (`routing.pathRewrite.stripPrefix` + `backend.basePath`), and delegates to `forwardRequest` using `backend.getAgent()`. `TimeoutManager` enforces `connectTimeoutMs` (cleared on socket connect or pooled reuse), `responseTimeoutMs` (cleared on upstream response headers), and `idleSocketTimeoutMs` (while response streams).
+6. **Observability Recording & Scrape-Time Sync**  
+   `request-handler.ts` records `nexuslb_http_requests_total` and `nexuslb_http_request_duration_seconds` once per client request, plus `nexuslb_rate_limit_rejections_total`, `nexuslb_retries_total`, and `nexuslb_proxy_errors_total`. `CircuitBreakerRegistry` emits transitions to `nexuslb_circuit_breaker_transitions_total`. On `GET /metrics`, `MetricsCollector.syncState()` resets snapshot gauges and refreshes active requests, health status, circuit states, and agent pool socket counts so removed backends leave zero stale series.
+7. **Startup Rollback & Graceful Shutdown Order (`src/index.ts`)**  
+   If startup fails, `ShutdownHandler` runs already-registered hooks before rethrowing. On `SIGINT`/`SIGTERM`, hooks run sequentially in FIFO order:
+   1. `health-monitor` (`healthMonitor.stop()`)
+   2. `rate-limiter` (`rateLimiter.stop()`)
+   3. `proxy-http-server` (`server.gracefulStop(timeoutMs)`)
+   4. `backend-pools` (`registry.destroyAllPools()`)
+   5. `metrics-server` (`metricsServer.stop()`)
 
 ---
 
 ## 5. Key Systems Engineering Decisions & Tradeoffs
 
 ### A. Streaming vs. Buffering & The Retry Constraint
-- **Decision:** Stream request and response bodies by default without full-payload buffering.
-- **Implication for Retries:** A Node.js `IncomingMessage` is a single-use `Readable` stream. Once body bytes are piped to Backend A and consumed off the socket, NexusLB cannot "rewind" the stream to replay it to Backend B if Backend A fails mid-response.
-- **Design Rule:** Retries are permitted **only** when:
-  1. `res.headersSent === false` (no bytes sent to client yet), **AND**
-  2. The request method is idempotent (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` by policy config — defaulting to safe bodyless/idempotent methods), **AND**
-  3. Either the request has no body (`content-length: 0` / `GET` / `HEAD`) or the failure happened before body bytes began streaming (e.g. `ECONNREFUSED` on socket connect).
+- **Decision:** Stream request and response bodies without full-payload buffering (`req.pipe(proxyReq)` and `pipeline(proxyRes, res)`).
+- **Implication for Retries:** A Node.js `IncomingMessage` is a single-use `Readable` stream. Once body bytes are consumed and forwarded to Backend A, they cannot be replayed to Backend B.
+- **Implemented Rule:** `RetryPolicy` permits retries only when `retry.enabled` is true, `method` is in `retryableMethods` (default `GET`, `HEAD`, `OPTIONS`), `res.headersSent === false`, `bodyBytesForwarded === 0`, and the failure is a retryable error or status code (`[502, 503, 504]`).
 
 ### B. Active HTTP Request Counting vs. TCP Connection Counting
-- **Decision:** `LeastConnections` explicitly tracks **active in-flight HTTP requests** (`backend.activeRequests`) rather than raw TCP socket counts.
-- **Why:** With HTTP/1.1 keep-alive pooling (`http.Agent`), an idle backend keeps warm TCP sockets open in `freeSockets` with zero ongoing work. Routing by raw TCP socket count would penalize backends with warm keep-alive pools. We expose both `activeRequests` and `agent` pool counts (`activeSockets`, `freeSockets`) separately so telemetry remains exact.
+- **Decision:** `LeastConnections` routes by `backend.getActiveRequests()` (in-flight HTTP requests) rather than raw TCP socket counts.
+- **Why:** With keep-alive pooling (`http.Agent`), idle warm sockets sit in `freeSockets` doing zero work. `Backend.getPoolStats()` tracks `activeSockets`, `freeSockets`, and `pendingRequests` separately for observability (`nexuslb_backend_pool_sockets`).
 
 ### C. Active Health Checks vs. Passive Circuit Breakers
-- **Active Health Checker:** Runs out-of-band (`intervalMs`), catches downed servers before users hit them, and detects recovery while `0` user traffic is routed to a node.
-- **Passive Circuit Breaker:** Runs in-band per request; trips `OPEN` immediately after `N` consecutive failures (seconds faster than waiting for the next periodic probe) and uses `HALF_OPEN` limited probes to prevent thundering herds during recovery.
-- **Combined Effect:** Health checks detect macro node availability; circuit breakers provide millisecond-level blast-radius containment.
+- **Active Health Checker (`HealthMonitor`):** Runs out-of-band on `intervalMs` using a dedicated `undici.Agent`, applies hysteresis (`unhealthyThreshold` / `healthyThreshold`), skips `DRAINING`/`DISABLED` backends, and guards against overlapping probes and concurrent backend removal.
+- **Passive Circuit Breaker (`CircuitBreaker`):** Runs in-band per request with monotonic `epoch` isolation so stale `HALF_OPEN` probe completions cannot corrupt subsequent `OPEN` or `HALF_OPEN` cycles.
 
-### D. In-Memory Rate Limiter Limitations
-- **Decision:** Implement Token Bucket with bounded LRU/TTL client-IP eviction in process memory.
-- **Tradeoff:** Fast (`O(1)` lookup, zero network hop), but state is **local to one Node.js process**. If you scale horizontally to 4 NexusLB instances behind an L4 load balancer, each instance enforces limits independently (effectively up to `4 × limit`). Production multi-instance deployments require a centralized atomic store (e.g., Redis Lua scripts).
-
-### E. Dynamic Admin Changes & Safe Draining
-- **Decision:** Removing or disabling a backend via the Admin API transitions it to `DRAINING` first rather than killing active sockets.
-- **Why:** In-flight requests finish cleanly while new requests immediately stop routing to that backend. Similarly, config reloads validate the entire payload via `zod` into a fresh immutable snapshot before atomically swapping active policy settings.
+### D. Single-Process In-Memory State Limitations
+- **Decision:** Rate limiter token buckets, circuit breakers, backend health/counters, and metrics reside in a single Node.js process heap.
+- **Tradeoff:** Fast (`O(1)` lookup, zero external datastore dependency), but limits and circuit states are per-instance rather than cluster-wide. Multi-instance horizontal scaling would multiply effective per-IP limits by the instance count unless backed by an external shared store (e.g., Redis).

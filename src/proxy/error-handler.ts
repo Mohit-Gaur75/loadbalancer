@@ -1,8 +1,80 @@
 import type { ServerResponse } from 'node:http';
 
-import { BadGatewayError, GatewayTimeoutError, NexusError } from '../utils/errors.js';
+import {
+  BadGatewayError,
+  CircuitOpenError,
+  GatewayTimeoutError,
+  NexusError,
+  ServiceUnavailableError,
+} from '../utils/errors.js';
 
-const TIMEOUT_ERROR_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_HTTP_REQUEST_TIMEOUT']);
+export type ProxyErrorType = 'connect' | 'timeout' | 'reset' | 'bad_response' | 'no_backend';
+
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'ERR_HTTP_REQUEST_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+const CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+
+const RESET_ERROR_CODES = new Set(['ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+
+/**
+ * Classifies an upstream or routing error into one of the Prometheus `nexuslb_proxy_errors_total`
+ * failure categories, inspecting wrapped `cause` chains when present.
+ */
+export function classifyUpstreamErrorType(error: unknown): ProxyErrorType {
+  if (error instanceof ServiceUnavailableError || error instanceof CircuitOpenError) {
+    return 'no_backend';
+  }
+  if (error instanceof GatewayTimeoutError) {
+    return 'timeout';
+  }
+
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof ServiceUnavailableError || current instanceof CircuitOpenError) {
+      return 'no_backend';
+    }
+    if (current instanceof GatewayTimeoutError) {
+      return 'timeout';
+    }
+
+    const nodeError = current as NodeJS.ErrnoException;
+    const code = typeof nodeError.code === 'string' ? nodeError.code : undefined;
+
+    if (code !== undefined) {
+      if (TIMEOUT_ERROR_CODES.has(code)) {
+        return 'timeout';
+      }
+      if (CONNECT_ERROR_CODES.has(code)) {
+        return 'connect';
+      }
+      if (RESET_ERROR_CODES.has(code)) {
+        return 'reset';
+      }
+      if (code.startsWith('HPE_')) {
+        return 'bad_response';
+      }
+    }
+
+    if (current instanceof Error && current.message.toLowerCase().includes('socket hang up')) {
+      return 'reset';
+    }
+
+    current = current instanceof Error ? current.cause : undefined;
+  }
+
+  return 'bad_response';
+}
 
 /**
  * Maps low-level Node.js upstream socket/HTTP errors into sanitized domain errors

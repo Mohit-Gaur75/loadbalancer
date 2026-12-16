@@ -1,0 +1,243 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "title": "HTTP Request Rate by Backend & Status",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (backend_id, status_code) (rate(nexuslb_http_requests_total[1m]))",
+          "legendFormat": "{{backend_id}} ({{status_code}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "title": "HTTP Request Latency (p50 / p95 / p99)",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(nexuslb_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "p50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(nexuslb_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "p95",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(nexuslb_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "p99",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "title": "Backend Health Status (1 = HEALTHY, 0 = UNHEALTHY)",
+      "type": "stat",
+      "targets": [
+        {
+          "expr": "nexuslb_backend_health_status",
+          "legendFormat": "{{backend_id}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 8
+      },
+      "id": 4,
+      "title": "Active Requests per Backend",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "nexuslb_backend_active_requests",
+          "legendFormat": "{{backend_id}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
+      "id": 5,
+      "title": "Backend Pool Sockets (Active vs Free)",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "nexuslb_backend_pool_sockets",
+          "legendFormat": "{{backend_id}} ({{state}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "id": 6,
+      "title": "Circuit Breaker State & Transitions",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "nexuslb_circuit_breaker_state == 1",
+          "legendFormat": "{{backend_id}}: {{state}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (backend_id, from, to) (increase(nexuslb_circuit_breaker_transitions_total[5m]))",
+          "legendFormat": "transition {{backend_id}} {{from}}->{{to}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      },
+      "id": 7,
+      "title": "Retries, Rate Limit Rejections & Proxy Errors",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (backend_id, outcome) (rate(nexuslb_retries_total[1m]))",
+          "legendFormat": "retry {{backend_id}} ({{outcome}})",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (scope) (rate(nexuslb_rate_limit_rejections_total[1m]))",
+          "legendFormat": "rate_limit ({{scope}})",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (type) (rate(nexuslb_proxy_errors_total[1m]))",
+          "legendFormat": "proxy_error ({{type}})",
+          "refId": "C"
+        }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["nexuslb", "load-balancer", "prometheus"],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "NexusLB Observability",
+  "uid": "nexuslb-observability",
+  "version": 1
+}

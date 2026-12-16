@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: NexusLB Dashboards
+    orgId: 1
+    folder: NexusLB
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 15
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards/json

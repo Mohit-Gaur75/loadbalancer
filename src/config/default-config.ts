@@ -75,4 +75,10 @@ export const DEFAULT_CONFIG: NexusConfig = {
     connectTimeoutMs: 3_000,
     responseTimeoutMs: 15_000,
   },
+  metrics: {
+    enabled: true,
+    host: '127.0.0.1',
+    port: 9091,
+    path: '/metrics',
+  },
 };

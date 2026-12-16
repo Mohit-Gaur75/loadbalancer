@@ -8,7 +8,12 @@ import type { AppLogger } from '../logging/logger.js';
 import { TimeoutManager } from '../resilience/timeout-manager.js';
 import type { ConnectionPoolConfig, RoutingConfig } from '../types/config.types.js';
 import { type NexusError, PayloadTooLargeError } from '../utils/errors.js';
-import { mapUpstreamError, sendProxyError } from './error-handler.js';
+import {
+  classifyUpstreamErrorType,
+  mapUpstreamError,
+  sendProxyError,
+  type ProxyErrorType,
+} from './error-handler.js';
 import { buildUpstreamHeaders, rewriteRequestPath } from './header-manager.js';
 import { ClientDisconnectedError, forwardRequest } from './request-forwarder.js';
 
@@ -44,6 +49,7 @@ export interface ProxyDispatchResult {
   readonly bodyStreamStarted: boolean;
   readonly retryable: boolean;
   readonly mappedError?: NexusError;
+  readonly errorType?: ProxyErrorType;
 }
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
@@ -102,6 +108,7 @@ export class ProxyEngine {
       responseTimeoutMs: timeoutMs,
       idleSocketTimeoutMs: this.connectionPool.idleSocketTimeoutMs,
     });
+    const shouldRetryStatus = options.shouldRetryStatus;
     let bodyBytesForwarded = 0;
     backend.incrementActiveRequests();
 
@@ -120,8 +127,11 @@ export class ProxyEngine {
           bodyBytesForwarded += chunkBytes;
         },
         ...(options.closeConnection === true ? { closeConnection: true } : {}),
-        ...(options.shouldRetryStatus !== undefined
-          ? { shouldRetryStatus: options.shouldRetryStatus }
+        ...(shouldRetryStatus !== undefined
+          ? {
+              shouldRetryStatus: (statusCode: number) =>
+                bodyBytesForwarded === 0 && shouldRetryStatus(statusCode),
+            }
           : {}),
       };
 
@@ -243,6 +253,7 @@ export class ProxyEngine {
 
       backend.recordFailure(durationMs);
       const mapped = mapUpstreamError(error);
+      const errorType = classifyUpstreamErrorType(error);
       const canSuppress =
         options.suppressErrorResponse === true &&
         !res.headersSent &&
@@ -255,6 +266,7 @@ export class ProxyEngine {
             requestId,
             backendId: backend.id,
             errorCode: mapped.code,
+            errorType,
             statusCode: mapped.statusCode,
             durationMs,
             errMessage: error instanceof Error ? error.message : String(error),
@@ -270,6 +282,7 @@ export class ProxyEngine {
           bodyStreamStarted,
           retryable: !bodyStreamStarted,
           mappedError: mapped,
+          errorType,
         };
       }
 
@@ -280,6 +293,7 @@ export class ProxyEngine {
           requestId,
           backendId: backend.id,
           errorCode: mapped.code,
+          errorType,
           statusCode: mapped.statusCode,
           headersAlreadySent: !errorSent,
           durationMs,
@@ -297,6 +311,7 @@ export class ProxyEngine {
         bodyStreamStarted,
         retryable: false,
         mappedError: mapped,
+        errorType,
       };
     } finally {
       backend.decrementActiveRequests();

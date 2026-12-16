@@ -94,6 +94,13 @@ export interface ConnectionPoolConfig {
   readonly responseTimeoutMs: number;
 }
 
+export interface MetricsConfig {
+  readonly enabled: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly path: string;
+}
+
 export interface NexusConfig {
   readonly server: ServerConfig;
   readonly logging: LoggingConfig;
@@ -106,4 +113,5 @@ export interface NexusConfig {
   readonly rateLimit: RateLimitConfig;
   readonly retry: RetryConfig;
   readonly connectionPool: ConnectionPoolConfig;
+  readonly metrics: MetricsConfig;
 }

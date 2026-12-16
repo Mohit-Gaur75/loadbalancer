@@ -302,6 +302,31 @@ const connectionPoolConfigSchema = z
     path: ['maxFreeSocketsPerBackend'],
   });
 
+const metricsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(DEFAULT_CONFIG.metrics.enabled),
+    host: z
+      .string()
+      .trim()
+      .min(1, 'metrics.host cannot be empty')
+      .default(DEFAULT_CONFIG.metrics.host),
+    port: z
+      .number()
+      .int('metrics.port must be an integer')
+      .min(0, 'metrics.port must be >= 0')
+      .max(65535, 'metrics.port must be <= 65535')
+      .default(DEFAULT_CONFIG.metrics.port),
+    path: z
+      .string()
+      .trim()
+      .min(1, 'metrics.path cannot be empty')
+      .refine((val) => val.startsWith('/'), {
+        message: 'metrics.path must start with "/"',
+      })
+      .default(DEFAULT_CONFIG.metrics.path),
+  })
+  .strict();
+
 const loadBalancerConfigSchema = z
   .object({
     algorithm: z.enum(LOAD_BALANCER_ALGORITHMS).default(DEFAULT_CONFIG.loadBalancer.algorithm),
@@ -353,5 +378,6 @@ export const nexusConfigSchema = z
       retryableStatusCodes: [...DEFAULT_CONFIG.retry.retryableStatusCodes],
     }),
     connectionPool: connectionPoolConfigSchema.default(DEFAULT_CONFIG.connectionPool),
+    metrics: metricsConfigSchema.default(DEFAULT_CONFIG.metrics),
   })
   .strict() satisfies z.ZodType<NexusConfig, z.ZodTypeDef, unknown>;

@@ -7,7 +7,8 @@ import type {
 
 import type { Backend } from '../backend/backend.js';
 import type { AppLogger } from '../logging/logger.js';
-import { sendProxyError } from '../proxy/error-handler.js';
+import type { MetricsCollector } from '../metrics/metrics-collector.js';
+import { classifyUpstreamErrorType, sendProxyError } from '../proxy/error-handler.js';
 import { resolveClientIp } from '../proxy/header-manager.js';
 import type { ProxyDispatchResult, ProxyEngine } from '../proxy/proxy-engine.js';
 import type { CircuitBreakerRegistry } from '../resilience/circuit-breaker.js';
@@ -403,6 +404,7 @@ export interface ProxyRequestHandlerOptions {
   readonly maxBodyBytes?: number;
   readonly livenessPath?: string;
   readonly startedAtMs?: number;
+  readonly metricsCollector?: MetricsCollector;
 }
 
 function acquireNextBackend(
@@ -449,11 +451,29 @@ function buildErrorForRetryStatus(statusCode: number): NexusError {
  * traffic through ProxyEngine without buffering payloads.
  */
 export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): RequestListener {
-  const { logger, proxyEngine, selectBackend } = options;
+  const { logger, proxyEngine, selectBackend, metricsCollector } = options;
   const startedAtMs = options.startedAtMs ?? Date.now();
   const livenessPath = options.livenessPath ?? '/__nexuslb/health';
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const startNs = process.hrtime.bigint();
+    const method = (req.method ?? 'UNKNOWN').toUpperCase();
+    let requestMetricRecorded = false;
+
+    const recordHttpMetric = (statusCode: number, backendId: string): void => {
+      if (requestMetricRecorded || metricsCollector === undefined) {
+        return;
+      }
+      requestMetricRecorded = true;
+      const durationSeconds = Number(process.hrtime.bigint() - startNs) / 1_000_000_000;
+      metricsCollector.recordHttpRequest({
+        method,
+        statusCode,
+        backendId,
+        durationSeconds,
+      });
+    };
+
     const requestId = resolveRequestId(req.headers['x-request-id']);
     const reqLogger = logger.child({
       requestId,
@@ -479,6 +499,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
           },
           true,
         );
+        recordHttpMetric(503, 'none');
         return;
       }
 
@@ -516,6 +537,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
           },
           options.isDraining?.() === true,
         );
+        recordHttpMetric(200, 'none');
         return;
       }
 
@@ -532,6 +554,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
 
         if (!decision.allowed) {
           res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+          metricsCollector?.recordRateLimitRejection(decision.scope);
           throw new RateLimitError({
             scope: decision.scope,
             limit: decision.limit,
@@ -553,15 +576,18 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
       const excludeIds = new Set<string>();
       let lastSuppressedError: NexusError | null = null;
       let lastRetryStatusCode: number | null = null;
+      let lastAttemptBackendId = 'none';
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         if (res.closed || res.destroyed || res.writableEnded) {
+          recordHttpMetric(res.headersSent ? res.statusCode : 499, lastAttemptBackendId);
           return;
         }
 
         const acquired = acquireNextBackend(req, selectBackend, circuitBreakers, excludeIds);
         if (acquired === null) {
           if (attempt === 0) {
+            metricsCollector?.recordProxyError('no_backend');
             throw new ServiceUnavailableError('No healthy backend servers available');
           }
           const fallbackError =
@@ -570,10 +596,12 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
               ? buildErrorForRetryStatus(lastRetryStatusCode)
               : new ServiceUnavailableError('No healthy backend servers available'));
           sendProxyError(res, fallbackError, requestId, options.isDraining?.() === true);
+          recordHttpMetric(fallbackError.statusCode, lastAttemptBackendId);
           return;
         }
 
         const { backend, epoch: acquiredEpoch } = acquired;
+        lastAttemptBackendId = backend.id;
         const hasRemainingAttempts = canRetryMethod && attempt < maxRetries;
 
         let dispatchResult: ProxyDispatchResult;
@@ -614,11 +642,36 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
           }
         }
 
+        if (dispatchResult.outcome === 'upstream_error') {
+          const errorType =
+            dispatchResult.errorType ?? classifyUpstreamErrorType(dispatchResult.mappedError);
+          metricsCollector?.recordProxyError(errorType);
+        }
+
+        if (attempt >= 1) {
+          if (dispatchResult.outcome === 'completed') {
+            metricsCollector?.recordRetry(
+              backend.id,
+              dispatchResult.statusCode >= 500 ? 'failure' : 'success',
+            );
+          } else if (
+            dispatchResult.outcome === 'upstream_error' ||
+            dispatchResult.outcome === 'retry_status'
+          ) {
+            metricsCollector?.recordRetry(backend.id, 'failure');
+          }
+        }
+
         if (
           dispatchResult.outcome === 'completed' ||
-          dispatchResult.outcome === 'client_aborted' ||
           dispatchResult.outcome === 'client_rejected'
         ) {
+          recordHttpMetric(dispatchResult.statusCode, backend.id);
+          return;
+        }
+
+        if (dispatchResult.outcome === 'client_aborted') {
+          recordHttpMetric(res.headersSent ? dispatchResult.statusCode : 499, backend.id);
           return;
         }
 
@@ -635,18 +688,25 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
           });
 
         if (!canRetryNow) {
-          if (
-            hasRemainingAttempts &&
-            dispatchResult.outcome === 'upstream_error' &&
-            dispatchResult.mappedError !== undefined
-          ) {
-            sendProxyError(
-              res,
-              dispatchResult.mappedError,
-              requestId,
-              options.isDraining?.() === true,
-            );
+          if (hasRemainingAttempts) {
+            if (
+              dispatchResult.outcome === 'upstream_error' &&
+              dispatchResult.mappedError !== undefined
+            ) {
+              sendProxyError(
+                res,
+                dispatchResult.mappedError,
+                requestId,
+                options.isDraining?.() === true,
+              );
+            } else if (dispatchResult.outcome === 'retry_status') {
+              const fallbackError = buildErrorForRetryStatus(dispatchResult.statusCode);
+              sendProxyError(res, fallbackError, requestId, options.isDraining?.() === true);
+              recordHttpMetric(fallbackError.statusCode, backend.id);
+              return;
+            }
           }
+          recordHttpMetric(dispatchResult.statusCode, backend.id);
           return;
         }
 
@@ -676,6 +736,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
             res.off('close', onSleepAbort);
           }
           if (!slept) {
+            recordHttpMetric(499, lastAttemptBackendId);
             return;
           }
         }
@@ -700,6 +761,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
             error instanceof PayloadTooLargeError ||
             error instanceof ServiceUnavailableError,
         );
+        recordHttpMetric(error.statusCode, 'none');
         return;
       }
 
@@ -716,6 +778,7 @@ export function createProxyRequestHandler(options: ProxyRequestHandlerOptions): 
         },
         true,
       );
+      recordHttpMetric(500, 'none');
     }
   };
 

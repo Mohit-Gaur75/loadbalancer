@@ -6,6 +6,8 @@ import { loadConfig } from './config/config-loader.js';
 import { HealthMonitor } from './health/health-monitor.js';
 import { LoadBalancer } from './load-balancer/load-balancer.js';
 import { createLogger } from './logging/logger.js';
+import { MetricsCollector } from './metrics/metrics-collector.js';
+import { MetricsServer } from './metrics/metrics-server.js';
 import { createTrustedProxySet } from './proxy/header-manager.js';
 import { ProxyEngine } from './proxy/proxy-engine.js';
 import { CircuitBreakerRegistry } from './resilience/circuit-breaker.js';
@@ -60,11 +62,20 @@ async function bootstrap(): Promise<void> {
   });
 
   const trustedProxies = createTrustedProxySet(config.security.trustedProxies);
+  const metricsCollector = new MetricsCollector({
+    registry,
+    collectDefaultMetrics: true,
+  });
+
   const circuitBreakers = new CircuitBreakerRegistry({
     registry,
     config: config.circuitBreaker,
     logger,
+    onTransition: (event) => {
+      metricsCollector.recordCircuitBreakerTransition(event.backendId, event.from, event.to);
+    },
   });
+  metricsCollector.setCircuitBreakers(circuitBreakers);
 
   const rateLimiter = new TokenBucketRateLimiter({
     config: config.rateLimit,
@@ -100,7 +111,16 @@ async function bootstrap(): Promise<void> {
     trustedProxies,
     isDraining: () => serverRef?.isDraining() ?? false,
     maxBodyBytes: config.server.maxBodyBytes,
+    metricsCollector,
   });
+
+  const metricsServer = config.metrics.enabled
+    ? new MetricsServer({
+        config: config.metrics,
+        collector: metricsCollector,
+        logger,
+      })
+    : null;
 
   const server = new ProxyServer({
     config: config.server,
@@ -172,6 +192,16 @@ async function bootstrap(): Promise<void> {
         registry.destroyAllPools();
       },
     });
+
+    if (metricsServer !== null) {
+      shutdownHandler.register({
+        name: 'metrics-server',
+        run: async () => {
+          await metricsServer.stop();
+        },
+      });
+      await metricsServer.start();
+    }
 
     await server.start();
   } catch (error) {
