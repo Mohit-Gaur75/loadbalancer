@@ -1,6 +1,6 @@
 # NexusLB — Custom HTTP Load Balancer & Reverse Proxy
 
-> **Project Status:** **Milestones 1–10 Implemented & Verified** (`npm test`: 30 test files, 153 tests passing) — Milestones 11–14 are planned and not yet implemented.  
+> **Project Status:** **Milestones 1–12 Implemented & Verified** (`npm test`: 35 test files, 175 tests passing) — Milestones 13–14 are planned and not yet implemented.  
 > **Target Runtime:** Node.js LTS (`>=22.0.0`, verified locally on `v24.13.0`) + TypeScript (strict mode)
 
 **NexusLB** is an HTTP/1.1 Layer-7 (L7) reverse proxy and load balancer built from scratch on top of Node.js core networking primitives (`node:http`, `node:https`, `node:stream`, `node:events`). It is designed as a systems-engineering project to implement HTTP proxying, load balancing algorithms, active health checking, circuit breaking, token-bucket rate limiting, retry policies, connection pooling, and Prometheus observability without relying on pre-built proxy or load-balancer libraries.
@@ -16,7 +16,7 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 - How active health checks and passive circuit breakers work together to prevent cascading failures.
 - Why subtle distributed systems issues (retry storms, `X-Forwarded-For` spoofing, keep-alive socket exhaustion, and non-idempotent retries) occur and how to engineer around them.
 
-> **Honest Scope Statement:** NexusLB is a credible, well-tested, production-inspired engineering project—it is **not** production-hardened and is **not** a replacement for battle-tested C/C++/Rust proxies like NGINX, HAProxy, or Envoy. Several security and operational controls (streaming chunked `413` enforcement on the proxy path, backend host allowlisting, TLS termination, Admin API, Docker Compose stack, and Autocannon benchmarks) are planned for Milestones 11–14 and are not yet implemented. Known tradeoffs and limitations are documented openly in [SECURITY.md](./SECURITY.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
+> **Honest Scope Statement:** NexusLB is a credible, well-tested, production-inspired engineering project—it is **not** production-hardened and is **not** a replacement for battle-tested C/C++/Rust proxies like NGINX, HAProxy, or Envoy. While Milestones 1–12 implement the core proxy engine, resilience policies, Prometheus observability, authenticated Admin API, streaming `413` enforcement, backend host allowlisting, and optional TLS 1.2+ termination, NexusLB remains a single-node HTTP/1.1 proxy (no HTTP/2, HTTP/3, WebSockets, WAF, automatic ACME/hot-reload certificates, post-DNS rebinding checks, or multi-node shared state). Milestones 13–14 (Docker Compose deployment stack and Autocannon benchmarks) are planned and not yet implemented. Known tradeoffs and limitations are documented openly in [SECURITY.md](./SECURITY.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
@@ -34,8 +34,8 @@ In production infrastructure, tools like **NGINX**, **HAProxy**, and **Envoy** s
 | **Retry Policy** | Idempotency-aware retries, exponential backoff + jitter, pre-`headersSent` / stream-safe guards, retryable status suppression | Milestone 8 | Implemented |
 | **Connection & Timeout Control** | Per-backend keep-alive `http.Agent`/`https.Agent` pool isolation, phase-aware `TimeoutManager` (connect/response/idle), pool teardown on shutdown | Milestone 9 | Implemented |
 | **Observability & Metrics** | Isolated `prom-client` `MetricsCollector`, dedicated `MetricsServer` (`127.0.0.1:9091/metrics`), Prometheus & Grafana provisioning configs | Milestone 10 | Implemented |
-| **Admin Control Plane** | Authenticated internal Admin API (`127.0.0.1:9090`) for live backend management, draining, and runtime inspection | Milestone 11 | Planned (Not Implemented) |
-| **Security Hardening & TLS** | Streaming chunked `413` guard on proxy path, `allowedBackendHosts` SSRF allowlist, TLS termination via `node:https` | Milestone 12 | Planned (Not Implemented) |
+| **Admin Control Plane** | Authenticated internal Admin API (`127.0.0.1:9090`, timing-safe `NEXUSLB_ADMIN_TOKEN` bearer auth) for live backend CRUD, graceful draining, runtime config, and inspection | Milestone 11 | Implemented |
+| **Security Hardening & TLS** | Streaming chunked `413` guard on proxy path, `security.allowedBackendHosts` SSRF allowlist, `server.tls` termination via `node:https`, expanded Pino secret redaction | Milestone 12 | Implemented |
 | **Docker & Deployment Stack** | Multi-stage `docker/Dockerfile` and `docker-compose.yml` (NexusLB + 3 backends + Prometheus + Grafana) | Milestone 13 | Planned (Not Implemented) |
 | **Performance Benchmarking** | `autocannon` suite (`scripts/benchmark.ts`, `tests/performance/`) and measured results in `BENCHMARKS.md` | Milestone 14 | Planned (Not Implemented) |
 
@@ -57,11 +57,13 @@ nexuslb/
 │   ├── logging/          # Pino structured JSON logger with redaction
 │   ├── utils/            # Injectable Clock, typed domain errors, request ID generator
 │   ├── types/            # Shared TypeScript interfaces and domain types
-│   ├── admin/            # (Planned: Milestone 11 — not yet implemented)
+│   ├── security/         # Backend host normalization and exact-match SSRF allowlist (host-allowlist.ts)
+│   ├── admin/            # Internal AdminServer (127.0.0.1:9090), bearer auth, and /admin/* route handlers
 │   └── index.ts          # Application entrypoint, startup rollback, and shutdown wiring
 ├── tests/
-│   ├── unit/             # Pure logic unit tests (algorithms, circuit breaker, token bucket, metrics, config)
-│   ├── integration/      # End-to-end proxy, rate-limit, health-monitor, and metrics-server tests
+│   ├── helpers/          # Test utilities including ephemeral TLS cert generation (tls-cert.ts)
+│   ├── unit/             # Pure logic unit tests (algorithms, circuit breaker, token bucket, admin auth, allowlist)
+│   ├── integration/      # End-to-end proxy, admin API, TLS termination, rate-limit, health-monitor, metrics tests
 │   ├── resilience/       # Fault-injection tests (circuit breaker, retry policy, connection pool/timeouts)
 │   └── performance/      # (Planned: Milestone 14 — not yet implemented)
 ├── backend-servers/      # Sample backend servers (server-1, server-2, server-3) for local testing
@@ -73,29 +75,30 @@ nexuslb/
 ├── README.md             # Project overview & quickstart
 ├── ARCHITECTURE.md       # System design, request lifecycle, and engineering tradeoffs
 ├── DEVELOPMENT.md        # 14-milestone roadmap, acceptance criteria, and engineering standards
-├── API.md                # YAML config contract, proxy behavior, and Prometheus metrics
+├── API.md                # YAML config contract, proxy behavior, Prometheus metrics, and Admin API
 ├── BENCHMARKS.md         # Benchmark methodology (results to be populated in Milestone 14)
-└── SECURITY.md           # Threat model, implemented controls (M1–M10), and honest limitations
+└── SECURITY.md           # Threat model, implemented controls (M1–M12), and honest limitations
 ```
 
 ---
 
 ## Configuration Overview (`config/nexuslb.yaml`)
 
-NexusLB loads `config/nexuslb.yaml` (override via `NEXUSLB_CONFIG_PATH`), merges supported environment overrides (`NEXUSLB_HOST`, `NEXUSLB_PORT`, `NEXUSLB_LOG_LEVEL`, `NEXUSLB_METRICS_HOST`, `NEXUSLB_METRICS_PORT`), and validates strictly via Zod:
+NexusLB loads `config/nexuslb.yaml` (override via `NEXUSLB_CONFIG_PATH`), merges supported environment overrides (`NEXUSLB_HOST`, `NEXUSLB_PORT`, `NEXUSLB_LOG_LEVEL`, `NEXUSLB_METRICS_HOST`, `NEXUSLB_METRICS_PORT`, `NEXUSLB_ADMIN_HOST`, `NEXUSLB_ADMIN_PORT`), and validates strictly via Zod (`NEXUSLB_ADMIN_TOKEN` provides the Admin API bearer token at runtime):
 
-- `server`: `host`, `port`, `requestTimeoutMs`, `headersTimeoutMs`, `keepAliveTimeoutMs`, `maxBodyBytes`, `shutdownTimeoutMs`
+- `server`: `host`, `port`, `requestTimeoutMs`, `headersTimeoutMs`, `keepAliveTimeoutMs`, `maxBodyBytes`, `shutdownTimeoutMs`, `tls` (`enabled`, `certPath`, `keyPath`, `minVersion`)
 - `logging`: `level`
 - `loadBalancer`: `algorithm` (`round-robin` | `weighted-round-robin` | `least-connections` | `consistent-hashing`), `consistentHash` (`keySource`, `headerName`, `cookieName`, `virtualNodes`)
 - `backends`: array of `{ id, url, weight }`
 - `routing`: `preserveHost`, `pathRewrite.stripPrefix`
-- `security`: `trustedProxies`
+- `security`: `trustedProxies`, `allowedBackendHosts`
 - `healthCheck`: `enabled`, `path`, `intervalMs`, `timeoutMs`, `unhealthyThreshold`, `healthyThreshold`
 - `circuitBreaker`: `enabled`, `failureThreshold`, `recoveryTimeoutMs`, `halfOpenMaxProbes`, `failureStatusCodes`
 - `rateLimit`: `enabled`, `requestsPerSecond`, `burstCapacity`, `globalRequestsPerSecond`, `globalBurstCapacity`, `maxTrackedClients`, `clientTtlMs`
 - `retry`: `enabled`, `maxRetries`, `baseDelayMs`, `maxDelayMs`, `jitter`, `retryableMethods`, `retryableStatusCodes`
 - `connectionPool`: `keepAlive`, `maxSocketsPerBackend`, `maxFreeSocketsPerBackend`, `idleSocketTimeoutMs`, `connectTimeoutMs`, `responseTimeoutMs`
 - `metrics`: `enabled`, `host` (default `127.0.0.1`), `port` (default `9091`), `path` (default `/metrics`)
+- `admin`: `enabled`, `host` (default `127.0.0.1`), `port` (default `9090`), `authTokenEnv` (default `NEXUSLB_ADMIN_TOKEN`), `drainTimeoutMs` (default `10000`)
 
 ---
 
@@ -112,9 +115,9 @@ NexusLB loads `config/nexuslb.yaml` (override via `NEXUSLB_CONFIG_PATH`), merges
 ## Documentation Map
 
 1. **[ARCHITECTURE.md](./ARCHITECTURE.md)** — Module responsibilities, network planes, implemented request & shutdown lifecycle, and systems tradeoffs.
-2. **[DEVELOPMENT.md](./DEVELOPMENT.md)** — Complete 14-milestone roadmap (Milestones 1–10 checked off, Milestones 11–14 planned), engineering standards, and setup.
-3. **[API.md](./API.md)** — Proxy forwarding rules, `nexuslb.yaml` configuration schema, Prometheus metrics specification, and planned Admin API contract.
-4. **[SECURITY.md](./SECURITY.md)** — Security model, controls implemented through Milestone 10, unimplemented M11–M12 hardening items, and honest limitations.
+2. **[DEVELOPMENT.md](./DEVELOPMENT.md)** — Complete 14-milestone roadmap (Milestones 1–12 checked off, Milestones 13–14 planned), engineering standards, and setup.
+3. **[API.md](./API.md)** — Proxy forwarding rules, `nexuslb.yaml` configuration schema, Prometheus metrics specification, and Admin REST API contract.
+4. **[SECURITY.md](./SECURITY.md)** — Threat model, security controls implemented through Milestone 12, and honest remaining limitations.
 5. **[BENCHMARKS.md](./BENCHMARKS.md)** — Autocannon test plan (to be executed and populated in Milestone 14).
 
 ---
@@ -129,7 +132,8 @@ npm install
 npm run backends
 
 # 3. Run NexusLB in development mode (loads config/nexuslb.yaml)
-#    Proxy listens on 127.0.0.1:8080, metrics server on 127.0.0.1:9091/metrics
+#    Proxy listens on 127.0.0.1:8080, admin API on 127.0.0.1:9090, metrics on 127.0.0.1:9091/metrics
+#    Set NEXUSLB_ADMIN_TOKEN to authorize requests to the Admin API (fails closed with 503 if unset)
 npm run dev
 
 # 4. Run full build, typecheck, lint, format check, and test suite

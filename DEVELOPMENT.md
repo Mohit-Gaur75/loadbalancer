@@ -1,6 +1,6 @@
 # NexusLB Development Guide & Milestone Roadmap
 
-> **Document Status:** **Milestones 1–10 Implemented & Verified** (`npm test`: 30 test files, 153 tests passing; Milestones 11–14 planned / not yet implemented)  
+> **Document Status:** **Milestones 1–12 Implemented & Verified** (`npm test`: 35 test files, 175 tests passing; Milestones 13–14 planned / not yet implemented)  
 > **Development Strategy:** Incremental, milestone-by-milestone implementation with runnable builds, automated tests, and verification after every stage.
 
 ---
@@ -110,19 +110,19 @@
   - [x] `GET /metrics` on internal metrics port (`127.0.0.1:9091`) returns valid Prometheus text format for all 10 `nexuslb_*` counters, gauges, and histograms using an isolated registry.
   - [x] Metrics accurately reflect requests, latency buckets, backend health, active requests, socket pools, circuit breaker states/transitions, rate-limit rejections, retries, and proxy error types, with stale gauge cleanup on backend removal.
 
-### Milestone 11 — Admin API & Dynamic Configuration (`Planned — Not Implemented`)
-- **Build:** `src/admin/admin-server.ts`, `src/admin/admin-routes.ts`.
+### Milestone 11 — Admin API & Dynamic Configuration (`Completed`)
+- **Build:** `src/admin/admin-server.ts`, `src/admin/admin-routes.ts`, `admin` config schema & `NEXUSLB_ADMIN_HOST`/`NEXUSLB_ADMIN_PORT` overrides, wired into `src/index.ts` shutdown lifecycle.
 - **Acceptance Criteria:**
-  - [ ] Internal admin server enforces timing-safe bearer auth (`401` when missing/invalid, fail-closed when token unconfigured).
-  - [ ] Supports `GET` (`health`, `backends`, `stats`, `algorithms`, `circuit-breakers`), `POST /admin/backends`, `PATCH /admin/backends/:id`, `PATCH /admin/config`, and `DELETE /admin/backends/:id` (with graceful drain).
-  - [ ] Concurrent load tests verify zero dropped in-flight requests when adding/draining backends.
+  - [x] Internal admin server enforces timing-safe bearer auth (`401` when missing/invalid, fail-closed `503 ADMIN_AUTH_UNCONFIGURED` when token unconfigured).
+  - [x] Supports `GET` (`health`, `backends`, `stats`, `algorithms`, `circuit-breakers`), `POST /admin/backends`, `PATCH /admin/backends/:id`, `PATCH /admin/config`, and `DELETE /admin/backends/:id` (with graceful drain and shutdown abort).
+  - [x] Integration and concurrency tests verify zero dropped in-flight requests when adding/draining backends.
 
-### Milestone 12 — Security & Hardening (`Planned — Not Implemented`)
-- **Build:** Streaming chunked body-size limiter (`413`) in `src/proxy/request-forwarder.ts`, backend host allowlisting (`src/security/host-allowlist.ts`, `security.allowedBackendHosts`), TLS termination (`server.tls` via `node:https`), secret redaction audit, and finalized `SECURITY.md` audit.
+### Milestone 12 — Security & Hardening (`Completed`)
+- **Build:** Streaming chunked body-size limiter (`413`) in `src/proxy/request-forwarder.ts` (`byteCounter` `Transform` + `client_rejected` isolation in `src/proxy/proxy-engine.ts` / `src/server/request-handler.ts`), backend host allowlisting (`src/security/host-allowlist.ts`, `security.allowedBackendHosts`), TLS termination (`server.tls` via `node:https` in `src/server/proxy-server.ts`), expanded Pino redaction (`src/logging/logger.ts`), `tests/helpers/tls-cert.ts`, and audited `SECURITY.md`.
 - **Acceptance Criteria:**
-  - [ ] Oversized chunked/fixed proxy bodies return `413` during streaming forwarding.
-  - [ ] Static and dynamic backend registrations enforce `security.allowedBackendHosts`.
-  - [ ] TLS termination works end-to-end with test certificates.
+  - [x] Oversized chunked/fixed proxy bodies return `413` during streaming forwarding without tripping backend circuit breakers.
+  - [x] Static and dynamic backend registrations enforce `security.allowedBackendHosts` (rejecting `*` wildcards and normalizing IPv6/IPv4-mapped hosts).
+  - [x] TLS termination works end-to-end with test certificates (`TLSv1.2`/`TLSv1.3`, `tlsClientError` handling, `X-Forwarded-Proto: https`).
 
 ### Milestone 13 — Docker & Deployment Stack (`Planned — Not Implemented`)
 - **Build:** `docker/Dockerfile` (multi-stage build), `docker-compose.yml` (NexusLB + 3 backend services + Prometheus + Grafana), updated deployment docs.

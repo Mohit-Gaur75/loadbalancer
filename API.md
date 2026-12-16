@@ -1,7 +1,7 @@
 # NexusLB API & Configuration Reference
 
-> **Document Status:** Implemented through **Milestone 10** (Admin API and M11–M12 config fields are planned and **not yet implemented**)  
-> **Scope:** Proxy data-plane behavior, YAML configuration schema, Prometheus metrics contract, and planned Admin REST API.
+> **Document Status:** Implemented through **Milestone 12** (Milestones 13–14 Planned / Not Yet Implemented)  
+> **Scope:** Proxy data-plane behavior, YAML configuration schema, Prometheus metrics contract, and Admin REST API.
 
 ---
 
@@ -42,7 +42,7 @@ When NexusLB itself rejects or fails to complete a request before upstream heade
 | HTTP Status | Error Code | Condition |
 | :--- | :--- | :--- |
 | `400 Bad Request` | `INVALID_REQUEST` | Missing method, missing/invalid HTTP/1.1 `Host`, malformed target, or open-proxy absolute URI attempt |
-| `413 Payload Too Large` | `PAYLOAD_TOO_LARGE` | Declared `Content-Length` exceeds `server.maxBodyBytes` (streaming chunked enforcement on proxy path is planned for Milestone 12) |
+| `413 Payload Too Large` | `PAYLOAD_TOO_LARGE` | Declared `Content-Length` or streamed/chunked request body exceeds `server.maxBodyBytes` |
 | `429 Too Many Requests` | `RATE_LIMIT_EXCEEDED` | Per-IP or global token bucket exhausted (includes `Retry-After` and `X-RateLimit-*` headers) |
 | `502 Bad Gateway` | `BAD_GATEWAY` | Upstream connection refused, socket reset, or invalid HTTP response from backend |
 | `503 Service Unavailable` | `NO_HEALTHY_BACKENDS` / `SERVER_SHUTTING_DOWN` | No eligible backend (`UNHEALTHY`, `DISABLED`, `DRAINING`, or `OPEN` circuit), or server is draining during shutdown |
@@ -52,7 +52,7 @@ When NexusLB itself rejects or fails to complete a request before upstream heade
 
 ## 2. YAML Configuration Contract (`config/nexuslb.yaml`)
 
-All configuration is parsed by `yaml`, merged with optional environment overrides (`NEXUSLB_CONFIG_PATH`, `NEXUSLB_HOST`, `NEXUSLB_PORT`, `NEXUSLB_LOG_LEVEL`, `NEXUSLB_METRICS_HOST`, `NEXUSLB_METRICS_PORT`), and validated strictly at startup by `zod` (`.strict()` rejects unknown fields).
+All configuration is parsed by `yaml`, merged with optional environment overrides (`NEXUSLB_CONFIG_PATH`, `NEXUSLB_HOST`, `NEXUSLB_PORT`, `NEXUSLB_LOG_LEVEL`, `NEXUSLB_METRICS_HOST`, `NEXUSLB_METRICS_PORT`, `NEXUSLB_ADMIN_HOST`, `NEXUSLB_ADMIN_PORT`), and validated strictly at startup by `zod` (`.strict()` rejects unknown fields). The Admin API bearer token is read at request time from the env var named by `admin.authTokenEnv` (default `NEXUSLB_ADMIN_TOKEN`).
 
 ```yaml
 server:
@@ -63,6 +63,11 @@ server:
   keepAliveTimeoutMs: 5000
   maxBodyBytes: 1048576          # 1 MiB default
   shutdownTimeoutMs: 10000
+  tls:
+    enabled: false
+    certPath: ./certs/server.crt
+    keyPath: ./certs/server.key
+    minVersion: TLSv1.2          # TLSv1.2 | TLSv1.3
 
 logging:
   level: info                    # fatal | error | warn | info | debug | trace | silent
@@ -93,6 +98,7 @@ routing:
 
 security:
   trustedProxies: ["127.0.0.1", "::1"]
+  allowedBackendHosts: ["localhost", "127.0.0.1", "::1"]
 
 healthCheck:
   enabled: true
@@ -140,9 +146,16 @@ metrics:
   host: 127.0.0.1
   port: 9091
   path: /metrics
+
+admin:
+  enabled: true
+  host: 127.0.0.1
+  port: 9090
+  authTokenEnv: NEXUSLB_ADMIN_TOKEN
+  drainTimeoutMs: 10000
 ```
 
-> **Planned Config Sections (Not Yet Implemented):** `admin` (Milestone 11), `server.tls` (Milestone 12), and `security.allowedBackendHosts` (Milestone 12) are not yet part of `nexusConfigSchema` and will be rejected if added to `config/nexuslb.yaml` before those milestones are implemented.
+> **Validation Rules:** `server.headersTimeoutMs` must be strictly greater than `server.keepAliveTimeoutMs`; `security.allowedBackendHosts` forbids `'*'` wildcards and validates every static `backends[]` URL host at startup; `server.tls.certPath` and `server.tls.keyPath` must be readable when `server.tls.enabled` is `true`.
 
 ---
 
@@ -169,18 +182,29 @@ The dedicated `MetricsServer` (`src/metrics/metrics-server.ts`) serves:
 
 ---
 
-## 4. Admin Management API (`127.0.0.1:9090` — Planned: Milestone 11, Not Yet Implemented)
+## 4. Admin Management API (`127.0.0.1:9090` — Implemented)
 
-> **Status:** Not yet implemented. The endpoints below represent the planned Milestone 11 control-plane contract and are **not** available in the current Milestone 10 codebase.
+The dedicated `AdminServer` (`src/admin/admin-server.ts`, `src/admin/admin-routes.ts`) exposes an internal HTTP control plane bound to `127.0.0.1:9090` by default. All responses set `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, and `X-Request-Id`. JSON request bodies are strictly validated with Zod and capped at `65536` bytes (`413 PAYLOAD_TOO_LARGE`).
 
-- Authentication (planned): `Authorization: Bearer <token>` verified against `NEXUSLB_ADMIN_TOKEN` via SHA-256 + `crypto.timingSafeEqual`.
-- Planned endpoints:
-  - `GET /admin/health` — Liveness, readiness, and backend summary counts.
-  - `GET /admin/backends` — Live backend inventory, circuit state, and pool stats.
-  - `POST /admin/backends` — Dynamic backend registration (`201 Created`, `409 Conflict`, `403 Forbidden`).
-  - `PATCH /admin/backends/:id` — Update `weight` or `adminState` (`ACTIVE` | `DISABLED`).
-  - `DELETE /admin/backends/:id` — Graceful drain (`DRAINING`) and removal.
-  - `GET /admin/stats` — Aggregate registry, rate-limiter, and process telemetry.
-  - `GET /admin/algorithms` — Active and supported load-balancing algorithms.
-  - `PATCH /admin/config` — Runtime algorithm updates.
-  - `GET /admin/circuit-breakers` — Detailed per-backend circuit breaker snapshots.
+### 4.1 Authentication (Fail-Closed Bearer Auth)
+
+- Every `/admin/*` request requires `Authorization: Bearer <token>`.
+- The expected token is read from `process.env[config.admin.authTokenEnv]` (default `NEXUSLB_ADMIN_TOKEN`) and compared via SHA-256 digests + `crypto.timingSafeEqual`.
+- **Missing/Empty Token Env Var:** Fails closed with `503 Service Unavailable` (`ADMIN_AUTH_UNCONFIGURED`).
+- **Missing/Malformed/Invalid Header:** Returns `401 Unauthorized` (`UNAUTHORIZED`) with `WWW-Authenticate: Bearer`.
+
+### 4.2 Endpoints
+
+| Method & Path | Request Body / Query | Responses | Description |
+| :--- | :--- | :--- | :--- |
+| `GET /admin/health` | — | `200 OK` | Returns `{ status: "ok", uptimeSeconds, shuttingDown, backends: { total, healthy, unhealthy, draining, disabled, eligible } }`. |
+| `GET /admin/backends` | — | `200 OK` | Returns `{ algorithm, backends }` where each entry includes backend snapshot fields, `circuitState`, and `poolStats`. |
+| `POST /admin/backends` | `{ "id": string, "url": string, "weight"?: int >= 1 }` | `201 Created`, `400 INVALID_REQUEST`, `403 FORBIDDEN`, `409 CONFLICT` | Validates endpoint URL and enforces `security.allowedBackendHosts` (`403 FORBIDDEN` if disallowed), then registers the backend live. |
+| `PATCH /admin/backends/:id` | `{ "weight"?: int >= 1, "adminState"?: "ACTIVE" \| "DISABLED" }` (at least one required) | `200 OK`, `400 INVALID_REQUEST`, `404 NOT_FOUND` | Updates backend weight and/or administrative availability without dropping active requests. |
+| `DELETE /admin/backends/:id` | Optional query `?drainTimeoutMs=<0..300000>` | `200 OK`, `400 INVALID_REQUEST`, `404 NOT_FOUND`, `409 CONFLICT` | Marks backend `DRAINING`, waits up to `drainTimeoutMs` for `activeRequests === 0` (aborted immediately on server shutdown), destroys its agent pool, removes it from the registry, and returns `{ deleted: true, drained, remainingActiveRequests, backend }`. Returns `409` if already `DRAINING`. |
+| `GET /admin/stats` | — | `200 OK` | Returns `{ uptimeSeconds, registry, rateLimiter, process: { pid, nodeVersion, memoryUsage } }`. |
+| `GET /admin/algorithms` | — | `200 OK` | Returns `{ active, supported }` for load-balancing strategies. |
+| `PATCH /admin/config` | `{ "algorithm"?: ..., "loadBalancer"?: { "algorithm": ... } }` | `200 OK`, `400 INVALID_REQUEST` | Switches the active `LoadBalancer` algorithm at runtime and returns `{ updated: true, loadBalancer: { algorithm } }`. |
+| `GET /admin/circuit-breakers` | — | `200 OK` | Returns `{ enabled, circuitBreakers }` with per-backend state snapshots. |
+
+Unsupported HTTP methods on known `/admin/*` paths return `405 Method Not Allowed` (`METHOD_NOT_ALLOWED`) with an `Allow` header; unknown paths return `404 Not Found` (`NOT_FOUND`).
